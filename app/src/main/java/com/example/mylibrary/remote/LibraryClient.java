@@ -6,13 +6,22 @@ import android.os.Looper;
 import android.util.Log;
 
 import com.example.mylibrary.BuildConfig;
+import com.example.mylibrary.db.BookDatabase;
+import com.example.mylibrary.db.Catalog;
 
+import org.json.JSONException;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
 import java.net.URL;
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -21,16 +30,22 @@ import java.util.Locale;
  * with token {@code dev-library-token}. Release leaves both empty and this
  * class does not open a socket.
  *
- * <p>Every request is {@code Authorization: Bearer <token>} and a path under
- * {@code /v1}. Redirects are off, so a response cannot send the next request
- * to another host. Loopback ({@code 127.0.0.1}, {@code localhost}) is refused.
- * A debug build also refuses any endpoint other than {@code http://10.0.2.2:8080}.</p>
+ * <p>Library API calls are {@code GET /index} and {@code GET /files/<remote_key>}.
+ * Each sends {@code Authorization: Bearer <token>}. Redirects are off. Loopback
+ * ({@code 127.0.0.1}, {@code localhost}) is refused for those calls. A debug
+ * build also refuses any library API endpoint other than
+ * {@code http://10.0.2.2:8080}.</p>
+ *
+ * <p>The file response is a temporary URL, not the bytes. The byte GET does not
+ * send the library token. In a debug build a loopback host in that URL is
+ * rewritten to {@code 10.0.2.2} so the emulator does not fetch itself. The URL
+ * is never logged.</p>
  */
 public final class LibraryClient {
 
     private static final String TAG = "LibraryClient";
-    /** Catalog. The server prefix is /v1; this client does not call anything else. */
-    private static final String PATH_INDEX = "/v1/index";
+    /** Cold-start probe. Does not write the catalog. The live server has no /v1 prefix. */
+    private static final String PATH_INDEX = "/index";
     /** Emulator alias of the development machine. Debug allows nothing else. */
     private static final String DEBUG_HOST = "10.0.2.2";
     private static final int DEBUG_PORT = 8080;
@@ -51,6 +66,37 @@ public final class LibraryClient {
     /** Told on the main thread. The client does not keep the screen. */
     public interface Listener {
         void onConnectionStatus(int status, int httpCode);
+    }
+
+    /**
+     * Test seam for the index body. When set, {@link #receiveIndex} does not
+     * open a socket. {@link #fetch} throws for a dropped connection.
+     */
+    public interface IndexBodySource {
+        IndexFetch fetch(String path) throws IOException;
+    }
+
+    /** One index HTTP result. {@code code} outside 2xx leaves the catalog alone. */
+    public static final class IndexFetch {
+        public final int code;
+        public final String body;
+
+        public IndexFetch(int code, String body) {
+            this.code = code;
+            this.body = body;
+        }
+    }
+
+    static volatile IndexBodySource indexBodySource;
+
+    private static final Object SYNC = new Object();
+    private static boolean syncRunning;
+
+    /** True while {@link #receiveIndex} has not finished. Tests wait on this. */
+    static boolean syncInFlight() {
+        synchronized (SYNC) {
+            return syncRunning;
+        }
     }
 
     private static volatile int lastStatus = STATUS_IDLE;
@@ -78,7 +124,7 @@ public final class LibraryClient {
     }
 
     /**
-     * Cold start of a configured build: {@code GET /v1/index} off the UI thread.
+     * Cold start of a configured build: {@code GET /index} off the UI thread.
      * Does not write the catalog. Release (empty URL or token) returns immediately.
      * Robolectric shares the debug BuildConfig, so unit tests do not open a socket.
      */
@@ -92,18 +138,217 @@ public final class LibraryClient {
                     url = endpoint(PATH_INDEX);
                     int code = get(url);
                     if (code >= 200 && code < 300) {
-                        Log.i(TAG, "GET " + url + " -> " + code);
+                        Log.i(TAG, "GET " + PATH_INDEX + " -> " + code);
                         deliver(STATUS_CONNECTED, code);
                     } else {
-                        Log.w(TAG, "GET " + url + " -> " + code);
+                        Log.w(TAG, "GET " + PATH_INDEX + " -> " + code);
                         deliver(STATUS_HTTP, code);
                     }
                 } catch (IOException e) {
-                    Log.w(TAG, "GET " + (url == null ? PATH_INDEX : url.toString()) + " failed", e);
+                    Log.w(TAG, "GET " + PATH_INDEX + " failed", e);
                     deliver(STATUS_FAILED, 0);
                 }
             }
         }, "library-index").start();
+    }
+
+    /**
+     * One index receive. A second call while the first is still running does
+     * nothing and does not apply a second payload. {@code since} is the highest
+     * local revision among works with a remote id; when there is none the query
+     * is omitted. A drop or a non-2xx leaves the catalog and that cursor alone.
+     * One catalog announce happens inside {@link Catalog#applyRemoteIndex}, after
+     * the whole payload is applied. Does not download file bytes.
+     *
+     * @return false when this call did not start a receive
+     */
+    public static boolean receiveIndex(final Catalog catalog) {
+        if (catalog == null) return false;
+        if (indexBodySource == null && (!configured() || runningUnderRobolectric())) {
+            return false;
+        }
+        synchronized (SYNC) {
+            if (syncRunning) return false;
+            syncRunning = true;
+        }
+        deliver(STATUS_CONNECTING, 0);
+        final long since = catalog.maxRemoteRevision();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                String path = since >= 0 ? "/index?since=" + since : "/index";
+                try {
+                    IndexFetch fetched;
+                    if (indexBodySource != null) {
+                        fetched = indexBodySource.fetch(path);
+                        if (fetched == null) throw new IOException("empty index");
+                    } else {
+                        URL url = endpoint(path);
+                        fetched = getResponse(url);
+                    }
+                    if (fetched.code < 200 || fetched.code >= 300) {
+                        Log.w(TAG, "GET " + path + " -> " + fetched.code);
+                        deliver(STATUS_HTTP, fetched.code);
+                        return;
+                    }
+                    Log.i(TAG, "GET " + path + " -> " + fetched.code);
+                    List<BookDatabase.RemoteWork> works = IndexParser.parseIndex(fetched.body);
+                    catalog.applyRemoteIndex(works);
+                    deliver(STATUS_CONNECTED, fetched.code);
+                } catch (IOException e) {
+                    Log.w(TAG, "GET " + path + " failed", e);
+                    deliver(STATUS_FAILED, 0);
+                } catch (JSONException e) {
+                    Log.w(TAG, "GET " + path + " was not applied", e);
+                    deliver(STATUS_FAILED, 0);
+                } catch (RuntimeException e) {
+                    Log.w(TAG, "GET " + path + " was not applied", e);
+                    deliver(STATUS_FAILED, 0);
+                } finally {
+                    synchronized (SYNC) {
+                        syncRunning = false;
+                    }
+                }
+            }
+        }, "library-sync").start();
+        return true;
+    }
+
+    /**
+     * Downloads the bytes for {@code remoteKey} into {@code dest} via a sibling
+     * {@code .tmp} file. The library token is sent only to {@code /files/}. The
+     * temporary URL is not logged. A 404 or any other failure throws and leaves
+     * no partial file.
+     */
+    static void downloadTo(String remoteKey, File dest) throws IOException {
+        if (!isSafeRemoteKey(remoteKey)) {
+            throw new IOException("remote key is not a single file name");
+        }
+        if (runningUnderRobolectric()) {
+            throw new IOException("unit test must not open a socket");
+        }
+        String link = requestFileUrl(remoteKey);
+        URL raw;
+        try {
+            raw = new URL(link);
+        } catch (MalformedURLException e) {
+            throw new IOException("file url is malformed", e);
+        }
+        URL url = rewriteFileHost(raw);
+        if (raw.getHost() != null && url.getHost() != null
+                && !raw.getHost().equalsIgnoreCase(url.getHost())) {
+            Log.i(TAG, "rewrote loopback host for " + remoteKey);
+        }
+        streamTo(url, dest);
+    }
+
+    /**
+     * One path segment with an extension, no slash. Used as the on-disk name,
+     * so {@code ..} and anything {@link File} would treat as a parent are refused.
+     */
+    public static boolean isSafeRemoteKey(String key) {
+        if (key == null || key.length() == 0 || key.length() > 200) return false;
+        if (key.indexOf('/') >= 0 || key.indexOf('\\') >= 0) return false;
+        if (key.indexOf('?') >= 0 || key.indexOf('#') >= 0) return false;
+        if (".".equals(key) || "..".equals(key)) return false;
+        int dot = key.lastIndexOf('.');
+        if (dot <= 0 || dot >= key.length() - 1) return false;
+        return key.equals(new File(key).getName());
+    }
+
+    /** Debug: localhost and 127.0.0.1 become 10.0.2.2. Port and query stay. */
+    static URL rewriteFileHost(URL url) throws IOException {
+        if (url == null) throw new IOException("no file url");
+        if (!BuildConfig.DEBUG) return url;
+        String host = url.getHost();
+        if (host == null) return url;
+        String lowered = host.toLowerCase(Locale.US);
+        if (!"localhost".equals(lowered) && !"127.0.0.1".equals(lowered)) return url;
+        String file = url.getFile();
+        if (file == null || file.length() == 0) file = "/";
+        int port = url.getPort();
+        try {
+            if (port == -1) return new URL(url.getProtocol(), DEBUG_HOST, file);
+            return new URL(url.getProtocol(), DEBUG_HOST, port, file);
+        } catch (MalformedURLException e) {
+            throw new IOException("file url is malformed", e);
+        }
+    }
+
+    private static String requestFileUrl(String remoteKey) throws IOException {
+        URL url = endpoint("/files/" + remoteKey);
+        HttpURLConnection conn = open(url);
+        try {
+            int code = conn.getResponseCode();
+            Log.i(TAG, "GET /files/" + remoteKey + " -> " + code);
+            if (code == 404) throw new FileNotFoundException(remoteKey);
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            String body = readString(conn.getInputStream());
+            try {
+                return IndexParser.parseFileUrl(body);
+            } catch (JSONException e) {
+                throw new IOException("file link was not json", e);
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static void streamTo(URL url, File dest) throws IOException {
+        String protocol = url.getProtocol();
+        if (!"http".equals(protocol) && !"https".equals(protocol)) {
+            throw new IOException("file url scheme is not http");
+        }
+        HttpURLConnection conn = openWithoutAuth(url);
+        File tmp = new File(dest.getParentFile(), dest.getName() + ".tmp");
+        InputStream in = null;
+        FileOutputStream out = null;
+        boolean written = false;
+        try {
+            int code = conn.getResponseCode();
+            if (code == 404) throw new FileNotFoundException(dest.getName());
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            in = conn.getInputStream();
+            out = new FileOutputStream(tmp);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+            out.flush();
+            try {
+                out.getFD().sync();
+            } catch (IOException ignored) {
+                // The rename below still publishes only a finished file.
+            }
+            written = true;
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException ignored) {
+                }
+            }
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                }
+            }
+            conn.disconnect();
+            if (!written && tmp.exists()) tmp.delete();
+        }
+        publish(tmp, dest);
+    }
+
+    static void publish(File tmp, File dest) throws IOException {
+        if (dest.exists() && !dest.delete()) {
+            tmp.delete();
+            throw new IOException("could not replace " + dest.getName());
+        }
+        if (!tmp.renameTo(dest)) {
+            tmp.delete();
+            throw new IOException("could not rename " + dest.getName());
+        }
     }
 
     private static void deliver(final int status, final int httpCode) {
@@ -136,7 +381,7 @@ public final class LibraryClient {
     }
 
     /** True when this process is a Robolectric unit test, not an emulator build. */
-    private static boolean runningUnderRobolectric() {
+    static boolean runningUnderRobolectric() {
         String fp = Build.FINGERPRINT;
         if (fp != null && fp.toLowerCase(Locale.US).indexOf("robolectric") >= 0) {
             return true;
@@ -170,7 +415,19 @@ public final class LibraryClient {
         }
     }
 
-    /** One connection. {@code url} is already the BuildConfig base plus a {@code /v1} path. */
+    private static IndexFetch getResponse(URL url) throws IOException {
+        HttpURLConnection conn = open(url);
+        try {
+            int code = conn.getResponseCode();
+            InputStream in = code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream();
+            return new IndexFetch(code, readString(in));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    /** One library API connection. {@code url} is the BuildConfig base plus an allowed path. */
     private static HttpURLConnection open(URL url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
@@ -181,12 +438,22 @@ public final class LibraryClient {
         return conn;
     }
 
-    private static URL endpoint(String path) throws IOException {
+    /** The temporary file URL. No library token, no redirects. */
+    private static HttpURLConnection openWithoutAuth(URL url) throws IOException {
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+        conn.setReadTimeout(READ_TIMEOUT_MS);
+        conn.setInstanceFollowRedirects(false);
+        conn.setRequestMethod("GET");
+        return conn;
+    }
+
+    static URL endpoint(String path) throws IOException {
         if (!configured()) {
             throw new IOException("library server is not configured");
         }
-        if (path == null || !path.startsWith("/v1/") || path.indexOf("://") >= 0) {
-            throw new IOException("library path is not under /v1");
+        if (!allowedApiPath(path)) {
+            throw new IOException("library path is not an index or file path");
         }
         String base = BuildConfig.API_BASE_URL;
         while (base.endsWith("/")) {
@@ -214,6 +481,32 @@ public final class LibraryClient {
         return url;
     }
 
+    static boolean allowedApiPath(String path) {
+        if (path == null) return false;
+        if (path.indexOf("://") >= 0 || path.indexOf('\\') >= 0 || path.indexOf('#') >= 0) {
+            return false;
+        }
+        if ("/index".equals(path)) return true;
+        if (path.startsWith("/index?")) {
+            return allowedSinceQuery(path.substring("/index?".length()));
+        }
+        if (path.startsWith("/files/")) {
+            return isSafeRemoteKey(path.substring("/files/".length()));
+        }
+        return false;
+    }
+
+    private static boolean allowedSinceQuery(String query) {
+        if (!query.startsWith("since=")) return false;
+        String number = query.substring("since=".length());
+        if (number.length() == 0 || number.length() > 18) return false;
+        for (int i = 0; i < number.length(); i++) {
+            char c = number.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
     private static boolean isLoopback(String host) {
         if (host == null || host.length() == 0) return true;
         String h = host.toLowerCase(Locale.US);
@@ -231,5 +524,18 @@ public final class LibraryClient {
         } finally {
             in.close();
         }
+    }
+
+    private static String readString(InputStream in) throws IOException {
+        if (in == null) return "";
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        try {
+            int n;
+            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
+        } finally {
+            in.close();
+        }
+        return new String(out.toByteArray(), "UTF-8");
     }
 }

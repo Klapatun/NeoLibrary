@@ -28,6 +28,7 @@ import android.widget.TextView;
 
 import com.example.mylibrary.db.BookDatabase;
 import com.example.mylibrary.db.BookProvider;
+import com.example.mylibrary.db.Catalog;
 import com.example.mylibrary.model.Book;
 import com.example.mylibrary.testutil.TestFixtures;
 import com.example.mylibrary.util.CoverCache;
@@ -92,6 +93,9 @@ public class DetailActivityTest {
         // enrichment on open must not clobber them (see MetaEnricher's contract).
         bookId = db.upsert(b);
         db.markUserEdited(bookId); // what the editor does after the upsert
+        // Other classes apply an index in this process and leave the flag set.
+        app.getSharedPreferences(Catalog.PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .remove(Catalog.PREF_REMOTE_INDEX_SEEN).commit();
     }
 
     private DetailActivity launch(long id) {
@@ -115,6 +119,8 @@ public class DetailActivityTest {
                 ((TextView) a.findViewById(R.id.detail_author)).getText().toString());
         assertEquals(bookFile.getAbsolutePath(),
                 ((TextView) a.findViewById(R.id.detail_file)).getText().toString());
+        assertEquals("\u043d\u0435 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0438\u0437\u0438\u0440\u043e\u0432\u0430\u043d",
+                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
 
         // TXT cannot carry a cover: badge visible with the initial, cover gone.
         TextView initial = a.findViewById(R.id.detail_initial);
@@ -562,5 +568,56 @@ public class DetailActivityTest {
         assertTrue("Back must finish details", details.isFinishing());
         assertNull("details must not start the library with a new intent",
                 shadowOf(details).getNextStartedActivity());
+    }
+
+    @Test
+    public void localBookAfterIndexIsAbsentFromTheServer() {
+        new Catalog(app, db).applyRemoteIndex(new ArrayList<BookDatabase.RemoteWork>());
+
+        DetailActivity a = launch(bookId);
+
+        assertEquals("\u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",
+                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+    }
+
+    @Test
+    public void serverEditionWithoutAFileIsAbsent() {
+        long id = receiveEdition(null);
+
+        DetailActivity a = launch(id);
+
+        assertEquals("\u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",
+                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+    }
+
+    @Test
+    public void serverEditionWithARemoteKeyExistsOnTheServer() {
+        long id = receiveEdition("e9.epub");
+
+        DetailActivity a = launch(id);
+
+        assertEquals("\u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u0435\u0442",
+                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+    }
+
+    private long receiveEdition(String remoteKey) {
+        ArrayList<BookDatabase.RemoteEdition> editions =
+                new ArrayList<BookDatabase.RemoteEdition>();
+        editions.add(new BookDatabase.RemoteEdition("EPUB", remoteKey, null, null));
+        ArrayList<BookDatabase.RemoteWork> works = new ArrayList<BookDatabase.RemoteWork>();
+        works.add(new BookDatabase.RemoteWork(
+                "11111111-1111-4111-8111-111111111111", 1L, false,
+                "Remote", null, null, null, null, null,
+                new ArrayList<String>(), editions));
+        new Catalog(app, db).applyRemoteIndex(works);
+        android.database.Cursor c = db.getReadableDatabase().rawQuery(
+                "SELECT _id FROM works WHERE remote_id=?",
+                new String[]{"11111111-1111-4111-8111-111111111111"});
+        try {
+            assertTrue(c.moveToFirst());
+            return c.getLong(0);
+        } finally {
+            c.close();
+        }
     }
 }

@@ -520,9 +520,10 @@ public class MainActivityTest {
         a.findViewById(R.id.btn_menu).performClick();
         android.widget.PopupMenu menu = a.getLastHeaderMenu();
         assertNotNull("the kebab click must open the menu", menu);
-        assertEquals("the menu must carry import, rescan, clear, the pagination"
-                + " toggle and the 'Recently read' view",
-                5, menu.getMenu().size());
+        assertEquals("the menu must carry import, rescan, synchronize, clear, "
+                + "the pagination toggle and the 'Recently read' view",
+                6, menu.getMenu().size());
+        assertNotNull(menu.getMenu().findItem(R.id.main_menu_sync));
         menu.getMenu().performIdentifierAction(R.id.main_menu_rescan, 0);
 
         // The new books land in the catalog...

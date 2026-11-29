@@ -2,7 +2,6 @@ package com.example.mylibrary;
 
 import android.app.ActionBar;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.os.AsyncTask;
@@ -12,7 +11,6 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import com.example.mylibrary.db.BookDatabase;
 import com.example.mylibrary.db.Catalog;
@@ -20,11 +18,12 @@ import com.example.mylibrary.meta.CoverExtractor;
 import com.example.mylibrary.meta.MetaEnricher;
 import com.example.mylibrary.model.Book;
 import com.example.mylibrary.util.CoverLoader;
+import com.example.mylibrary.util.EditionOpen;
 import com.example.mylibrary.util.FileLocator;
 import com.example.mylibrary.util.LocateResult;
-import com.example.mylibrary.util.Openers;
 
 import java.lang.ref.WeakReference;
+import java.util.List;
 
 /**
  * Shows a single book's details and offers to open it in Neo Reader.
@@ -136,43 +135,14 @@ public class DetailActivity extends Activity {
     }
 
     private void openBook() {
-        // The locator decides whether the bytes are ready. Openers still owns
-        // MIME and the viewer. markRead stays here, and only after onLaunched.
-        // Absent, downloading, and failed do not start a viewer and do not
-        // start a download.
-        LocateResult located = FileLocator.locateWork(db, book.id);
-        if (located.status == LocateResult.DOWNLOADING) {
-            Toast.makeText(this, R.string.file_downloading, Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (located.status == LocateResult.FAILED) {
-            Toast.makeText(this, R.string.file_download_failed, Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (located.status != LocateResult.READY || located.file == null) {
-            Toast.makeText(this, R.string.file_not_found, Toast.LENGTH_LONG).show();
-            return;
-        }
-        Openers.openFile(located.file, this, new Openers.OpenOutcome() {
-            @Override public void onLaunched() {
-                catalog.markRead(book.id);
-            }
-            @Override public void onMissingFile() {
-                Toast.makeText(DetailActivity.this, R.string.file_not_found,
-                        Toast.LENGTH_LONG).show();
-            }
-            @Override public void onNoViewer() {
-                showNoViewer();
+        // One edition goes through the locator. Several ask for a format first.
+        // A remote edition with no file asks to download. markRead stays here,
+        // and only after the viewer starts.
+        EditionOpen.openWork(this, db, catalog, book.id, new EditionOpen.Launch() {
+            @Override public void onLaunched(long workId) {
+                catalog.markRead(workId);
             }
         });
-    }
-
-    private void showNoViewer() {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.no_viewer_title)
-                .setMessage(R.string.no_viewer_message)
-                .setPositiveButton(R.string.ok, null)
-                .show();
     }
 
     /** Refreshes the on-screen title, author and the "other" block from a book.
@@ -191,6 +161,51 @@ public class DetailActivity extends Activity {
         if (b.description != null && b.description.length() > 0)
             other.append("\n").append(b.description);
         ((TextView) findViewById(R.id.detail_other)).setText(other.toString());
+        showSyncStatus(b);
+    }
+
+    /**
+     * Server status of the edition this screen is showing (matched by format).
+     * A non-empty {@code remote_key} means the file exists on the server.
+     * A known work with no key, or a local book after an index has been applied,
+     * means the file is not on the server. Before that first successful index,
+     * a local book is not synchronized yet — the index is not matched by title.
+     */
+    private void showSyncStatus(Book b) {
+        TextView sync = (TextView) findViewById(R.id.detail_sync);
+        String remoteKey = remoteKeyOfShownEdition(b);
+        if (remoteKey != null && remoteKey.length() > 0) {
+            sync.setText(R.string.sync_status_present);
+            sync.setTextColor(0xFF1B7A3A);
+            return;
+        }
+        String remoteId = db.remoteIdOf(b.id);
+        boolean knownOnServer = remoteId != null || catalog.hasSeenRemoteIndex();
+        if (knownOnServer) {
+            sync.setText(R.string.sync_status_absent);
+            sync.setTextColor(0xFFE74C3C);
+        } else {
+            sync.setText(R.string.sync_status_unsynced);
+            sync.setTextColor(0xFF909090);
+        }
+    }
+
+    /** {@code remote_key} of the edition {@code getById} showed, or null. */
+    private String remoteKeyOfShownEdition(Book b) {
+        List<BookDatabase.FileEdition> editions = db.listFileEditions(b.id);
+        BookDatabase.FileEdition match = null;
+        for (int i = 0; i < editions.size(); i++) {
+            BookDatabase.FileEdition edition = editions.get(i);
+            if (b.format != null && b.format.equals(edition.format)) {
+                match = edition;
+                break;
+            }
+        }
+        if (match == null && !editions.isEmpty()) match = editions.get(0);
+        if (match == null || match.remoteKey == null || match.remoteKey.length() == 0) {
+            return null;
+        }
+        return match.remoteKey;
     }
 
     /** Shows {@code detail_missing} only when {@link FileLocator#locateWork} is

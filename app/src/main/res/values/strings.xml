@@ -8,6 +8,7 @@
     <string name="navigate_back">Back</string>
 
     <string name="menu_refresh">Rescan</string>
+    <string name="menu_sync">Synchronize</string>
     <string name="menu_import">Import</string>
     <string name="menu_clear">Clear library</string>
     <string name="menu_settings">Settings</string>
@@ -46,6 +47,13 @@
     <string name="open_confirm_title">Open this book?</string>
     <string name="open_confirm_message">Open %1$s?</string>
     <string name="file_not_found">File not found</string>
+    <!-- Detail screen: this file against the personal library server. -->
+    <string name="sync_status_unsynced">не синхронизирован</string>
+    <string name="sync_status_absent">отсутствует</string>
+    <string name="sync_status_present">существует</string>
+    <string name="download_confirm_title">Download this book?</string>
+    <string name="download">Download</string>
+    <string name="choose_format">Choose a format</string>
     <string name="file_downloading">This file is still downloading</string>
     <string name="file_download_failed">This file could not be downloaded</string>
     <string name="no_viewer_title">No reader found</string>

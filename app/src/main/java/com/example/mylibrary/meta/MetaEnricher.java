@@ -543,6 +543,11 @@ public final class MetaEnricher {
      */
     private static BookDatabase.MetaUpdate enrichWithClaim(
             Context app, Catalog catalog, Book book, int mode) {
+        // A remote edition has no path until its file is downloaded. Treating
+        // that like a missing file keeps the worker off a null path.
+        if (book.path == null || book.path.length() == 0) {
+            return new BookDatabase.MetaUpdate(book.id, new MetaData(), false);
+        }
         File file = new File(book.path);
         if (!file.isFile()) {
             return new BookDatabase.MetaUpdate(book.id, new MetaData(), false);

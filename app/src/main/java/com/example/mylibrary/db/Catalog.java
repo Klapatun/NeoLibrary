@@ -16,6 +16,12 @@ import java.util.Set;
  */
 public final class Catalog {
 
+    /** Same file as {@code MainActivity}'s view mode. This key records that a
+     *  whole index payload was applied, so a local book with no {@code remote_id}
+     *  can be shown as absent from the server rather than not yet synchronized. */
+    public static final String PREFS_NAME = "library_prefs";
+    public static final String PREF_REMOTE_INDEX_SEEN = "remote_index_seen";
+
     private final Context context;
     private final BookDatabase db;
 
@@ -103,6 +109,59 @@ public final class Catalog {
 
     /** Announces catalog changes on both URIs (used by the throttled enricher loop). */
     public void announceChangeAll() {
+        BookProvider.notifyChangeAll(context);
+    }
+
+    /** Read side of the index cursor. {@code -1} when no work has a remote id. */
+    public long maxRemoteRevision() {
+        return db.maxRemoteRevision();
+    }
+
+    /**
+     * Applies a whole index payload, then announces once. Does not notify per
+     * work. A failure inside the database write throws and does not announce,
+     * so the caller can leave the cursor where it was.
+     */
+    public void applyRemoteIndex(List<BookDatabase.RemoteWork> works) {
+        db.applyRemoteIndex(works);
+        if (works != null) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                    .putBoolean(PREF_REMOTE_INDEX_SEEN, true).apply();
+        }
+        BookProvider.notifyChangeAll(context);
+    }
+
+    /** True after a successful {@link #applyRemoteIndex} of a real payload,
+     *  including an empty one. A dropped or non-2xx receive does not call that
+     *  method, so it stays false. */
+    public boolean hasSeenRemoteIndex() {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(PREF_REMOTE_INDEX_SEEN, false);
+    }
+
+    /**
+     * Marks one edition {@code downloading}. Only {@code availability} changes.
+     * Returns false when that edition is already downloading (or gone), and
+     * then nothing is announced.
+     */
+    public boolean markEditionDownloading(long fileId) {
+        if (!db.markEditionDownloading(fileId)) return false;
+        BookProvider.notifyChangeAll(context);
+        return true;
+    }
+
+    /** Marks one edition {@code failed}. Does not change {@code path}. */
+    public void markEditionFailed(long fileId) {
+        if (!db.markEditionFailed(fileId)) return;
+        BookProvider.notifyChangeAll(context);
+    }
+
+    /**
+     * Records the file that a download just finished. Writes {@code path} and
+     * {@code availability=local} and nothing else.
+     */
+    public void markEditionLocal(long fileId, String path) {
+        if (!db.markEditionLocal(fileId, path)) return;
         BookProvider.notifyChangeAll(context);
     }
 }

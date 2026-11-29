@@ -13,6 +13,9 @@
         android:id="@+id/main_menu_rescan"
         android:title="@string/menu_refresh" />
     <item
+        android:id="@+id/main_menu_sync"
+        android:title="@string/menu_sync" />
+    <item
         android:id="@+id/main_menu_clear"
         android:title="@string/menu_clear" />
     <item
