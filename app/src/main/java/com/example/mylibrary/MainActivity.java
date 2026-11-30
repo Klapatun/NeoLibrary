@@ -37,9 +37,7 @@ import com.example.mylibrary.meta.MetaEnricher;
 import com.example.mylibrary.model.Book;
 import com.example.mylibrary.scan.Formats;
 import com.example.mylibrary.remote.LibraryClient;
-import com.example.mylibrary.util.FileLocator;
-import com.example.mylibrary.util.LocateResult;
-import com.example.mylibrary.util.Openers;
+import com.example.mylibrary.util.EditionOpen;
 
 import java.io.File;
 import java.util.Arrays;
@@ -541,6 +539,10 @@ public class MainActivity extends Activity
                     launchImport();
                 } else if (id == R.id.main_menu_rescan) {
                     startScan();
+                } else if (id == R.id.main_menu_sync) {
+                    // One index receive. The refresh icon / Rescan item stays a
+                    // local scan. A second tap while this one is running does nothing.
+                    LibraryClient.receiveIndex(catalog);
                 } else if (id == R.id.main_menu_clear) {
                     confirmClear();
                 } else if (id == R.id.main_menu_pagination) {
@@ -888,8 +890,9 @@ public class MainActivity extends Activity
     // -----------------------------------------------------------------
 
     /** The tap's "Open this book?": on confirm {@link #openBook} asks the locator.
-     *  Ready bytes go to the reader (viewer intent, then markRead). Absent,
-     *  downloading, and failed stay on this screen. Cancel does nothing. */
+     *  Ready bytes go to the reader (viewer intent, then markRead). One remote
+     *  edition with no file asks to download. Several editions ask for a format
+     *  first. Cancel does nothing. */
     private void confirmOpen(final Book book) {
         new AlertDialog.Builder(this)
                 .setTitle(R.string.open_confirm_title)
@@ -903,44 +906,15 @@ public class MainActivity extends Activity
                 .show();
     }
 
-    /** Launches the book in Neo Reader when {@link FileLocator#locateWork} says
-     *  the bytes are ready. Downloading, failed, and absent do not call
-     *  {@link Openers} and do not mark the work read. Openers still owns MIME
-     *  and the viewer; markRead stays here, and only after {@code onLaunched}. */
+    /** One edition goes through the locator. Several ask for a format first.
+     *  markRead stays here, and only after the viewer starts — not after a
+     *  download and not after the index receive. */
     private void openBook(final Book book) {
-        LocateResult located = FileLocator.locateWork(db, book.id);
-        if (located.status == LocateResult.DOWNLOADING) {
-            Toast.makeText(this, R.string.file_downloading, Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (located.status == LocateResult.FAILED) {
-            Toast.makeText(this, R.string.file_download_failed, Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (located.status != LocateResult.READY || located.file == null) {
-            Toast.makeText(this, R.string.file_not_found, Toast.LENGTH_LONG).show();
-            return;
-        }
-        Openers.openFile(located.file, this, new Openers.OpenOutcome() {
-            @Override public void onLaunched() {
-                catalog.markRead(book.id);
-            }
-            @Override public void onMissingFile() {
-                Toast.makeText(MainActivity.this, R.string.file_not_found,
-                        Toast.LENGTH_LONG).show();
-            }
-            @Override public void onNoViewer() {
-                showNoViewer();
+        EditionOpen.openWork(this, db, catalog, book.id, new EditionOpen.Launch() {
+            @Override public void onLaunched(long workId) {
+                catalog.markRead(workId);
             }
         });
-    }
-
-    private void showNoViewer() {
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.no_viewer_title)
-                .setMessage(R.string.no_viewer_message)
-                .setPositiveButton(R.string.ok, null)
-                .show();
     }
 
     /** The kebab's "Remove": same confirmation and same effect as the detail screen

@@ -1030,6 +1030,365 @@ public class BookDatabase extends SQLiteOpenHelper {
                 c.getString(c.getColumnIndexOrThrow("format")));
     }
 
+    /**
+     * One edition in an index payload. {@code remoteKey} is null when the server
+     * has no file for this format. Matched to a local row by {@code (work_id, format)}
+     * only — not by path or {@code contentHash}.
+     */
+    public static final class RemoteEdition {
+        public final String format;
+        public final String remoteKey;
+        public final Long sizeBytes;
+        public final String contentHash;
+
+        public RemoteEdition(String format, String remoteKey, Long sizeBytes,
+                             String contentHash) {
+            this.format = format;
+            this.remoteKey = remoteKey;
+            this.sizeBytes = sizeBytes;
+            this.contentHash = contentHash;
+        }
+    }
+
+    /**
+     * One work in an index payload. {@code lastRead} and the text fields are null
+     * when the server sent null. {@code genres} is the raw list (not yet normalized);
+     * an empty list clears {@code work_genres} for a work the user has not edited.
+     */
+    public static final class RemoteWork {
+        public final String remoteId;
+        public final long revision;
+        public final boolean deleted;
+        public final String title;
+        public final String author;
+        public final String publisher;
+        public final String description;
+        public final String series;
+        public final Long lastRead;
+        public final List<String> genres;
+        public final List<RemoteEdition> editions;
+
+        public RemoteWork(String remoteId, long revision, boolean deleted,
+                          String title, String author, String publisher,
+                          String description, String series, Long lastRead,
+                          List<String> genres, List<RemoteEdition> editions) {
+            this.remoteId = remoteId;
+            this.revision = revision;
+            this.deleted = deleted;
+            this.title = title;
+            this.author = author;
+            this.publisher = publisher;
+            this.description = description;
+            this.series = series;
+            this.lastRead = lastRead;
+            this.genres = genres == null
+                    ? new ArrayList<String>() : genres;
+            this.editions = editions == null
+                    ? new ArrayList<RemoteEdition>() : editions;
+        }
+    }
+
+    /** {@code works.remote_id} for this work, or null when it was never in an index. */
+    public String remoteIdOf(long workId) {
+        synchronized (WRITE_LOCK) {
+            Cursor c = readableDb().rawQuery(
+                    "SELECT remote_id FROM works WHERE _id=?",
+                    new String[]{String.valueOf(workId)});
+            try {
+                if (!c.moveToFirst() || c.isNull(0)) return null;
+                String remoteId = c.getString(0);
+                return remoteId.length() == 0 ? null : remoteId;
+            } finally {
+                c.close();
+            }
+        }
+    }
+
+    /**
+     * Highest {@code revision} among works with a non-empty {@code remote_id},
+     * or {@code -1} when there are none. Tombstones count: their revision already
+     * moved the cursor. A local book with a null {@code remote_id} does not.
+     */
+    public long maxRemoteRevision() {
+        synchronized (WRITE_LOCK) {
+            Cursor c = readableDb().rawQuery(
+                    "SELECT MAX(revision) FROM works "
+                            + "WHERE remote_id IS NOT NULL AND remote_id<>''",
+                    null);
+            try {
+                if (!c.moveToFirst() || c.isNull(0)) return -1L;
+                return c.getLong(0);
+            } finally {
+                c.close();
+            }
+        }
+    }
+
+    /**
+     * Applies a parsed index in one transaction. A work is matched only by
+     * {@code remote_id}. An edition is matched only by {@code (work_id, format)}.
+     * Nothing here deletes a file on disk or a local book whose {@code remote_id}
+     * is null. The caller notifies once after this returns.
+     */
+    public void applyRemoteIndex(List<RemoteWork> works) {
+        if (works == null) return;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (int i = 0; i < works.size(); i++) {
+                    applyOneRemote(db, works.get(i));
+                }
+                db.setTransactionSuccessful();
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    /** The work that owns this {@code files} row, or {@code -1}. */
+    public long workIdOfFile(long fileId) {
+        synchronized (WRITE_LOCK) {
+            Cursor c = readableDb().rawQuery(
+                    "SELECT work_id FROM files WHERE _id=?",
+                    new String[]{String.valueOf(fileId)});
+            try {
+                if (!c.moveToFirst()) return -1L;
+                return c.getLong(0);
+            } finally {
+                c.close();
+            }
+        }
+    }
+
+    /**
+     * Sets {@code availability} to {@code downloading} and nothing else.
+     * Returns false when the row is missing or already downloading, so a second
+     * download does not start. Does not change {@code path}.
+     */
+    public boolean markEditionDownloading(long fileId) {
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                String availability = availabilityOf(db, fileId);
+                if (availability == null || "downloading".equals(availability)) {
+                    return false;
+                }
+                ContentValues cv = new ContentValues();
+                cv.put("availability", "downloading");
+                db.update("files", cv, "_id=?", new String[]{String.valueOf(fileId)});
+                db.setTransactionSuccessful();
+                return true;
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    /** Sets {@code availability} to {@code failed}. Does not change {@code path}. */
+    public boolean markEditionFailed(long fileId) {
+        synchronized (WRITE_LOCK) {
+            return setAvailability(getWritableDatabase(), fileId, "failed");
+        }
+    }
+
+    /**
+     * Records a finished download: {@code path} and {@code availability=local}.
+     * No other column is written.
+     */
+    public boolean markEditionLocal(long fileId, String path) {
+        if (path == null || path.length() == 0) return false;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            if (availabilityOf(db, fileId) == null) return false;
+            ContentValues cv = new ContentValues();
+            cv.put("path", path);
+            cv.put("availability", "local");
+            db.update("files", cv, "_id=?", new String[]{String.valueOf(fileId)});
+            return true;
+        }
+    }
+
+    private static boolean setAvailability(SQLiteDatabase db, long fileId, String availability) {
+        if (availabilityOf(db, fileId) == null) return false;
+        ContentValues cv = new ContentValues();
+        cv.put("availability", availability);
+        db.update("files", cv, "_id=?", new String[]{String.valueOf(fileId)});
+        return true;
+    }
+
+    /** Null when the {@code files} row is gone. */
+    private static String availabilityOf(SQLiteDatabase db, long fileId) {
+        Cursor c = db.rawQuery(
+                "SELECT availability FROM files WHERE _id=?",
+                new String[]{String.valueOf(fileId)});
+        try {
+            if (!c.moveToFirst()) return null;
+            return c.getString(0);
+        } finally {
+            c.close();
+        }
+    }
+
+    private static void applyOneRemote(SQLiteDatabase db, RemoteWork work) {
+        if (work == null || work.remoteId == null || work.remoteId.length() == 0) {
+            return;
+        }
+        long workId = -1L;
+        int userEdited = 0;
+        Long localLast = null;
+        Cursor c = db.rawQuery(
+                "SELECT _id, user_edited, last_read FROM works WHERE remote_id=? "
+                        + "ORDER BY _id ASC LIMIT 1",
+                new String[]{work.remoteId});
+        try {
+            if (c.moveToFirst()) {
+                workId = c.getLong(0);
+                userEdited = c.getInt(1);
+                if (!c.isNull(2)) localLast = Long.valueOf(c.getLong(2));
+            }
+        } finally {
+            c.close();
+        }
+
+        // A tombstone hides the row (the cursor already filters deleted=0) and
+        // leaves the file, genres, and remote_key alone.
+        if (work.deleted) {
+            if (workId < 0) {
+                ContentValues wv = new ContentValues();
+                wv.put("remote_id", work.remoteId);
+                wv.put("revision", work.revision);
+                wv.put("deleted", 1);
+                wv.put("user_edited", 0);
+                db.insert("works", null, wv);
+            } else {
+                ContentValues wv = new ContentValues();
+                wv.put("deleted", 1);
+                wv.put("revision", work.revision);
+                db.update("works", wv, "_id=?", new String[]{String.valueOf(workId)});
+            }
+            return;
+        }
+
+        Long lastRead = laterLastRead(localLast, work.lastRead);
+        if (workId < 0) {
+            ContentValues wv = new ContentValues();
+            wv.put("remote_id", work.remoteId);
+            wv.put("revision", work.revision);
+            wv.put("deleted", 0);
+            wv.put("user_edited", 0);
+            putString(wv, "title", work.title);
+            putString(wv, "author", work.author);
+            putString(wv, "publisher", work.publisher);
+            putString(wv, "description", work.description);
+            putString(wv, "series", work.series);
+            putLong(wv, "last_read", work.lastRead);
+            workId = db.insert("works", null, wv);
+            replaceGenresOn(db, workId, MetaData.normalizeGenres(work.genres));
+        } else {
+            ContentValues wv = new ContentValues();
+            wv.put("revision", work.revision);
+            wv.put("deleted", 0);
+            if (userEdited == 0) {
+                putString(wv, "title", work.title);
+                putString(wv, "author", work.author);
+                putString(wv, "publisher", work.publisher);
+                putString(wv, "description", work.description);
+                putString(wv, "series", work.series);
+            }
+            putLong(wv, "last_read", lastRead);
+            db.update("works", wv, "_id=?", new String[]{String.valueOf(workId)});
+            if (userEdited == 0) {
+                replaceGenresOn(db, workId, MetaData.normalizeGenres(work.genres));
+            }
+        }
+        if (workId >= 0) applyEditions(db, workId, work.editions);
+    }
+
+    /** Null is earlier than any timestamp. The stored value is the later of the two. */
+    private static Long laterLastRead(Long local, Long server) {
+        if (local == null) return server;
+        if (server == null) return local;
+        return local.longValue() >= server.longValue() ? local : server;
+    }
+
+    private static void applyEditions(SQLiteDatabase db, long workId,
+                                      List<RemoteEdition> editions) {
+        if (editions == null) return;
+        for (int i = 0; i < editions.size(); i++) {
+            RemoteEdition edition = editions.get(i);
+            if (edition == null || edition.format == null || edition.format.length() == 0) {
+                continue;
+            }
+            long fileId = -1L;
+            String path = null;
+            String availability = null;
+            Cursor c = db.rawQuery(
+                    "SELECT _id, path, availability FROM files "
+                            + "WHERE work_id=? AND format=?",
+                    new String[]{String.valueOf(workId), edition.format});
+            try {
+                if (c.moveToFirst()) {
+                    fileId = c.getLong(0);
+                    if (!c.isNull(1)) path = c.getString(1);
+                    availability = c.getString(2);
+                }
+            } finally {
+                c.close();
+            }
+
+            boolean onDisk = path != null && path.length() > 0 && new File(path).isFile();
+            boolean protectLocal = "local".equals(availability) && onDisk;
+            boolean protectState = "downloading".equals(availability)
+                    || "failed".equals(availability);
+
+            if (fileId < 0) {
+                ContentValues fv = new ContentValues();
+                fv.put("work_id", workId);
+                fv.put("format", edition.format);
+                fv.putNull("path");
+                putString(fv, "remote_key", edition.remoteKey);
+                putLong(fv, "size_bytes", edition.sizeBytes);
+                putString(fv, "content_hash", edition.contentHash);
+                // Not local: FileLocator reports ABSENT until a download lands.
+                // meta_done=1 so stage 2 does not try to parse a missing path.
+                fv.put("availability", "absent");
+                fv.put("meta_done", 1);
+                fv.put("meta_failed", 0);
+                db.insert("files", null, fv);
+                continue;
+            }
+
+            ContentValues fv = new ContentValues();
+            if (protectLocal || protectState) {
+                // A file that is here, or a download already in flight / failed,
+                // keeps its path and availability. A missing remote_key does not
+                // wipe the key of that row.
+                if (edition.remoteKey != null) fv.put("remote_key", edition.remoteKey);
+            } else {
+                fv.putNull("path");
+                fv.put("availability", "absent");
+                fv.put("meta_done", 1);
+                fv.put("meta_failed", 0);
+                putString(fv, "remote_key", edition.remoteKey);
+            }
+            putLong(fv, "size_bytes", edition.sizeBytes);
+            putString(fv, "content_hash", edition.contentHash);
+            db.update("files", fv, "_id=?", new String[]{String.valueOf(fileId)});
+        }
+    }
+
+    private static void putString(ContentValues cv, String key, String value) {
+        if (value == null) cv.putNull(key);
+        else cv.put(key, value);
+    }
+
+    private static void putLong(ContentValues cv, String key, Long value) {
+        if (value == null) cv.putNull(key);
+        else cv.put(key, value.longValue());
+    }
+
     private static List<Book> listOf(Book b) {
         List<Book> list = new ArrayList<Book>();
         list.add(b);
@@ -1115,14 +1474,21 @@ public class BookDatabase extends SQLiteOpenHelper {
     public void removeMissingUnderRoot(String root, Set<String> foundPaths) {
         String normalizedRoot = new File(root).getAbsolutePath();
         Set<String> found = new HashSet<String>();
-        for (String path : foundPaths) found.add(new File(path).getAbsolutePath());
+        for (String path : foundPaths) {
+            if (path == null || path.length() == 0) continue;
+            found.add(new File(path).getAbsolutePath());
+        }
         List<String> missing = new ArrayList<String>();
         synchronized (WRITE_LOCK) {
             Cursor c = getReadableDatabase().query("files", new String[]{"path"},
                     null, null, null, null, null);
             try {
                 while (c.moveToNext()) {
+                    // A remote edition has no path until it is downloaded. It is
+                    // not an orphan of this root, and it must not be deleted.
+                    if (c.isNull(0)) continue;
                     String path = c.getString(0);
+                    if (path.length() == 0) continue;
                     if (isUnderRoot(path, normalizedRoot) && !found.contains(path)) {
                         File file = new File(path);
                         if (!file.exists() || !file.isFile()) missing.add(path);
@@ -1136,6 +1502,9 @@ public class BookDatabase extends SQLiteOpenHelper {
     }
 
     static boolean isUnderRoot(String path, String root) {
+        if (path == null || path.length() == 0 || root == null || root.length() == 0) {
+            return false;
+        }
         String normalizedPath = new File(path).getAbsolutePath();
         String normalizedRoot = new File(root).getAbsolutePath();
         return normalizedPath.equals(normalizedRoot)
