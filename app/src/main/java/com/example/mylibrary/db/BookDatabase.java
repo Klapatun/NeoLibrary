@@ -106,7 +106,8 @@ public class BookDatabase extends SQLiteOpenHelper {
     private static final String LIST_SELECT =
             "SELECT w._id AS _id, f.path AS path, f.format AS format, "
             + "w.title, w.author, w.publisher, w.description, w.series, "
-            + "f.size_bytes, f.exported, f.meta_done, f.meta_failed, w.user_edited ";
+            + "f.size_bytes, f.exported, f.meta_done, f.meta_failed, w.user_edited, "
+            + "f.remote_key AS remote_key, w.remote_id AS remote_id ";
 
     private static final String LIST_FROM =
             "FROM works w INNER JOIN files f ON f.work_id = w._id WHERE w.deleted = 0";
@@ -966,8 +967,10 @@ public class BookDatabase extends SQLiteOpenHelper {
 
     /**
      * One {@code files} row as the locator reads it: id, path, availability,
-     * remote key, format. These columns stay off {@link Book} and off the list
-     * cursor. Read-only — nothing here writes the row or queues a download.
+     * remote key, format. {@code remote_key} and {@code remote_id} are in the
+     * list cursor for the catalog mark; they are still not fields on {@link Book}.
+     * {@link FileEdition} and {@link #listFileEditions} stay the locator read.
+     * Read-only — nothing here writes the row or queues a download.
      */
     public static final class FileEdition {
         public final long id;
