@@ -6,8 +6,10 @@ import com.example.mylibrary.R;
  * The three server statuses of one edition, shared by the detail screen and the
  * catalog mark. A non-empty {@code remote_key} is present. Otherwise a non-empty
  * {@code remote_id}, or an index that has already been applied, is absent.
- * Before that, the edition is not synchronized yet. No color: the detail screen
- * keeps its own text colors, and the catalog distinguishes the states by shape.
+ * Before that, the edition is not synchronized yet. The catalog draws present
+ * and absent as filled discs (green and red, the same colors as the detail
+ * text) and unsynced as a black square outline. This class only returns the
+ * status and the resource ids.
  */
 public final class SyncStatus {
 

@@ -260,8 +260,12 @@ public class BookAdapterTest {
         assertNotNull(mark);
         assertEquals(expectedMarkRes, shadowOf(mark).getCreatedFromResId());
         Drawable plate = sync.getBackground();
-        assertNotNull(plate);
-        assertEquals(R.drawable.sync_mark_plate, shadowOf(plate).getCreatedFromResId());
+        if (expectedMarkRes == R.drawable.sync_mark_unsynced) {
+            assertNotNull(plate);
+            assertEquals(R.drawable.sync_mark_plate, shadowOf(plate).getCreatedFromResId());
+        } else {
+            assertNull("filled discs have no white plate", plate);
+        }
     }
 
     private static BookAdapter adapterWith(Context app, Book... books) {
@@ -662,16 +666,14 @@ public class BookAdapterTest {
         ImageView syncList = (ImageView) listRow.findViewById(R.id.book_sync);
         assertNotNull(syncList);
         assertNull(syncList.getColorFilter());
-        assertEquals(R.drawable.sync_mark_plate,
-                shadowOf(syncList.getBackground()).getCreatedFromResId());
+        assertNull("a present disc has no white plate", syncList.getBackground());
 
         adapter.setMode(BookAdapter.MODE_GRID);
         View tile = adapter.getView(0, listRow, parent);
         ImageView syncGrid = (ImageView) tile.findViewById(R.id.book_sync);
         assertNotNull(syncGrid);
         assertNull(syncGrid.getColorFilter());
-        assertEquals(R.drawable.sync_mark_plate,
-                shadowOf(syncGrid.getBackground()).getCreatedFromResId());
+        assertNull("a present disc has no white plate", syncGrid.getBackground());
     }
 
     @Test

@@ -64,12 +64,13 @@
         android:textSize="12sp"
         android:maxLines="1" />
 
-    <!-- Sync mark between the format label and the kebab. 16dp, not the cover's
-         48dp, so the row stays as tall as the cover slot. -->
+    <!-- Sync mark between the format label and the kebab. 24dp, not the cover's
+         48dp, so the row stays as tall as the cover slot. The plate is only the
+         unsynced square; bindSync clears it for the green and red discs. -->
     <ImageView
         android:id="@+id/book_sync"
-        android:layout_width="16dp"
-        android:layout_height="16dp"
+        android:layout_width="24dp"
+        android:layout_height="24dp"
         android:layout_gravity="center_vertical"
         android:layout_marginStart="8dp"
         android:background="@drawable/sync_mark_plate"

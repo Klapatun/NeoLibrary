@@ -287,6 +287,13 @@ public class BookAdapter extends CursorAdapter {
         sync.setContentDescription(v.getContext().getString(SyncStatus.labelRes(status)));
         sync.setVisibility(View.VISIBLE);
         sync.setColorFilter(null);
+        // The white plate is only the backing of the unsynced square. The filled
+        // green and red discs must not sit on that square.
+        if (status == SyncStatus.PRESENT || status == SyncStatus.ABSENT) {
+            sync.setBackground(null);
+        } else {
+            sync.setBackgroundResource(R.drawable.sync_mark_plate);
+        }
     }
 
     /**
