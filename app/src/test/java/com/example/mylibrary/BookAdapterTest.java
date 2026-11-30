@@ -3,18 +3,23 @@ package com.example.mylibrary;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 
+import com.example.mylibrary.db.Catalog;
 import com.example.mylibrary.model.Book;
+import com.example.mylibrary.util.SyncStatus;
 import org.robolectric.fakes.BaseCursor;
 
 import org.junit.Before;
@@ -36,9 +41,21 @@ public class BookAdapterTest {
 
     private Context app;
 
+    private static final String SYNC_PRESENT =
+            "\u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u0435\u0442";
+    private static final String SYNC_ABSENT =
+            "\u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442";
+    private static final String SYNC_UNSYNCED =
+            "\u043d\u0435 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0438\u0437\u0438\u0440\u043e\u0432\u0430\u043d";
+
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
+    }
+
+    private void clearRemoteIndexSeen() {
+        app.getSharedPreferences(Catalog.PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .remove(Catalog.PREF_REMOTE_INDEX_SEEN).commit();
     }
 
     private static Book book(String path, String format, String title, String author) {
@@ -136,6 +153,115 @@ public class BookAdapterTest {
         @Override public void registerDataSetObserver(android.database.DataSetObserver o) {}
         @Override public void unregisterDataSetObserver(android.database.DataSetObserver o) {}
         @Override public void close() {}
+    }
+
+    /**
+     * Same book columns as {@link BooksCursor} plus {@code remote_key} and
+     * {@code remote_id} for catalog sync-mark tests.
+     */
+    private static final class SyncBooksCursor extends BaseCursor {
+        private static final String[] COLUMNS = {
+                "_id", "path", "format", "title", "author", "publisher", "description",
+                "series", "size_bytes", "exported", "meta_done", "meta_failed",
+                "user_edited", "remote_key", "remote_id"
+        };
+        private final Book[] rows;
+        private final String[] remoteKeys;
+        private final String[] remoteIds;
+        private int pos = -1;
+
+        SyncBooksCursor(String[] remoteKeys, String[] remoteIds, Book... rows) {
+            this.rows = rows;
+            this.remoteKeys = remoteKeys;
+            this.remoteIds = remoteIds;
+        }
+
+        @Override public int getCount() { return rows.length; }
+        @Override public int getPosition() { return pos; }
+        @Override public boolean moveToPosition(int position) {
+            if (position < -1 || position >= rows.length) return false;
+            pos = position;
+            return true;
+        }
+        @Override public boolean moveToFirst() { return moveToPosition(0); }
+        @Override public boolean moveToNext() { return moveToPosition(pos + 1); }
+        @Override public boolean moveToPrevious() { return moveToPosition(pos - 1); }
+        @Override public boolean isBeforeFirst() { return pos < 0; }
+        @Override public boolean isAfterLast() { return pos >= rows.length; }
+        @Override public boolean isFirst() { return pos == 0; }
+        @Override public boolean isLast() { return pos == rows.length - 1; }
+        @Override public int getColumnIndex(String columnName) {
+            if (columnName == null) return -1;
+            for (int i = 0; i < COLUMNS.length; i++) {
+                if (COLUMNS[i].equals(columnName)) return i;
+            }
+            return -1;
+        }
+        @Override public int getColumnIndexOrThrow(String columnName) {
+            int i = getColumnIndex(columnName);
+            if (i < 0) throw new IllegalArgumentException("Unknown column " + columnName);
+            return i;
+        }
+        @Override public void registerContentObserver(android.database.ContentObserver o) {}
+        @Override public void unregisterContentObserver(android.database.ContentObserver o) {}
+        @Override public String getString(int column) {
+            Book b = rows[pos];
+            if (column == 13) {
+                return remoteKeys == null ? null : remoteKeys[pos];
+            }
+            if (column == 14) {
+                return remoteIds == null ? null : remoteIds[pos];
+            }
+            switch (column) {
+                case 0: return String.valueOf(b.id);
+                case 1: return b.path;
+                case 2: return b.format;
+                case 3: return b.title;
+                case 4: return b.author;
+                case 5: return b.publisher;
+                case 6: return b.description;
+                case 7: return b.series;
+                case 8: return String.valueOf(b.sizeBytes);
+                case 9: return b.exported ? "1" : "0";
+                case 10: return b.metaDone ? "1" : "0";
+                case 11: return b.metaFailed ? "1" : "0";
+                case 12: return b.userEdited ? "1" : "0";
+                default: return null;
+            }
+        }
+        @Override public int getInt(int column) {
+            String s = getString(column);
+            return s == null ? 0 : Integer.parseInt(s);
+        }
+        @Override public long getLong(int column) {
+            String s = getString(column);
+            return s == null ? 0L : Long.parseLong(s);
+        }
+        @Override public void registerDataSetObserver(android.database.DataSetObserver o) {}
+        @Override public void unregisterDataSetObserver(android.database.DataSetObserver o) {}
+        @Override public void close() {}
+    }
+
+    private static BookAdapter adapterWithSync(Context app, String[] remoteKeys,
+            String[] remoteIds, Book... books) {
+        BookAdapter adapter = new BookAdapter(app, null);
+        adapter.changeCursor(new SyncBooksCursor(remoteKeys, remoteIds, books));
+        return adapter;
+    }
+
+    private static void assertSyncMarkOn(View v, String expectedDescription, int expectedMarkRes) {
+        ImageView sync = (ImageView) v.findViewById(R.id.book_sync);
+        assertNotNull("each row must carry book_sync", sync);
+        assertEquals(View.VISIBLE, sync.getVisibility());
+        assertEquals(expectedDescription,
+                sync.getContentDescription() == null ? null : sync.getContentDescription().toString());
+        assertNull(sync.getColorFilter());
+        Drawable mark = sync.getDrawable();
+        assertNotNull(mark);
+        assertEquals(expectedMarkRes, shadowOf(mark).getCreatedFromResId());
+        Drawable plate = sync.getBackground();
+        assertNotNull(plate);
+        assertEquals(R.drawable.sync_mark_plate, shadowOf(plate).getCreatedFromResId());
     }
 
     private static BookAdapter adapterWith(Context app, Book... books) {
@@ -462,5 +588,148 @@ public class BookAdapterTest {
 
         adapter.showBookMenu(kebab, b)
                 .getMenu().performIdentifierAction(R.id.book_menu_remove, 0);
+    }
+
+    // ------------------------------------------------------------------
+    // catalog sync mark (list + grid)
+    // ------------------------------------------------------------------
+
+    @Test
+    public void syncMarkShowsPresentAbsentAndUnsyncedInListAndGrid() {
+        clearRemoteIndexSeen();
+        Book row = book("/sdcard/a.epub", "EPUB", "Alpha", null);
+        FrameLayout parent = new FrameLayout(app);
+
+        // present: non-empty remote_key
+        BookAdapter present = adapterWithSync(app,
+                new String[]{"e9.epub"}, new String[]{null}, row);
+        View listPresent = present.getView(0, null, parent);
+        assertSyncMarkOn(listPresent, SYNC_PRESENT, R.drawable.sync_mark_present);
+        present.setMode(BookAdapter.MODE_GRID);
+        View gridPresent = present.getView(0, listPresent, parent);
+        assertSyncMarkOn(gridPresent, SYNC_PRESENT, R.drawable.sync_mark_present);
+
+        // absent: remote_id without key
+        BookAdapter absent = adapterWithSync(app,
+                new String[]{null}, new String[]{"11111111-1111-4111-8111-111111111111"}, row);
+        View listAbsent = absent.getView(0, null, parent);
+        assertSyncMarkOn(listAbsent, SYNC_ABSENT, R.drawable.sync_mark_absent);
+        absent.setMode(BookAdapter.MODE_GRID);
+        View gridAbsent = absent.getView(0, listAbsent, parent);
+        assertSyncMarkOn(gridAbsent, SYNC_ABSENT, R.drawable.sync_mark_absent);
+
+        // absent: index seen, no key or id
+        app.getSharedPreferences(Catalog.PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(Catalog.PREF_REMOTE_INDEX_SEEN, true).commit();
+        BookAdapter indexAbsent = adapterWithSync(app,
+                new String[]{null}, new String[]{null}, row);
+        View listIndexAbsent = indexAbsent.getView(0, null, parent);
+        assertSyncMarkOn(listIndexAbsent, SYNC_ABSENT, R.drawable.sync_mark_absent);
+        indexAbsent.setMode(BookAdapter.MODE_GRID);
+        View gridIndexAbsent = indexAbsent.getView(0, listIndexAbsent, parent);
+        assertSyncMarkOn(gridIndexAbsent, SYNC_ABSENT, R.drawable.sync_mark_absent);
+
+        clearRemoteIndexSeen();
+        // unsynced: no key, no id, index not seen
+        BookAdapter unsynced = adapterWithSync(app,
+                new String[]{null}, new String[]{null}, row);
+        View listUnsynced = unsynced.getView(0, null, parent);
+        assertSyncMarkOn(listUnsynced, SYNC_UNSYNCED, R.drawable.sync_mark_unsynced);
+        unsynced.setMode(BookAdapter.MODE_GRID);
+        View gridUnsynced = unsynced.getView(0, listUnsynced, parent);
+        assertSyncMarkOn(gridUnsynced, SYNC_UNSYNCED, R.drawable.sync_mark_unsynced);
+    }
+
+    @Test
+    public void syncMarkUsesShapeResourcesNotColorAcrossBothModes() {
+        clearRemoteIndexSeen();
+        Book row = book("/sdcard/a.epub", "EPUB", "Alpha", null);
+        FrameLayout parent = new FrameLayout(app);
+        BookAdapter adapter = adapterWithSync(app,
+                new String[]{"e9.epub"}, new String[]{null}, row);
+
+        assertNotEquals(R.drawable.sync_mark_present, R.drawable.sync_mark_absent);
+        assertNotEquals(R.drawable.sync_mark_present, R.drawable.sync_mark_unsynced);
+        assertNotEquals(R.drawable.sync_mark_absent, R.drawable.sync_mark_unsynced);
+        assertNotEquals(SyncStatus.markRes(SyncStatus.PRESENT),
+                SyncStatus.markRes(SyncStatus.ABSENT));
+        assertNotEquals(SyncStatus.markRes(SyncStatus.PRESENT),
+                SyncStatus.markRes(SyncStatus.UNSYNCED));
+        assertNotEquals(SyncStatus.markRes(SyncStatus.ABSENT),
+                SyncStatus.markRes(SyncStatus.UNSYNCED));
+
+        View listRow = adapter.getView(0, null, parent);
+        ImageView syncList = (ImageView) listRow.findViewById(R.id.book_sync);
+        assertNotNull(syncList);
+        assertNull(syncList.getColorFilter());
+        assertEquals(R.drawable.sync_mark_plate,
+                shadowOf(syncList.getBackground()).getCreatedFromResId());
+
+        adapter.setMode(BookAdapter.MODE_GRID);
+        View tile = adapter.getView(0, listRow, parent);
+        ImageView syncGrid = (ImageView) tile.findViewById(R.id.book_sync);
+        assertNotNull(syncGrid);
+        assertNull(syncGrid.getColorFilter());
+        assertEquals(R.drawable.sync_mark_plate,
+                shadowOf(syncGrid.getBackground()).getCreatedFromResId());
+    }
+
+    @Test
+    public void recycledRowRebindsSyncMarkWhenRemoteKeyClears() {
+        clearRemoteIndexSeen();
+        Book row = book("/sdcard/a.epub", "EPUB", "Alpha", null);
+        FrameLayout parent = new FrameLayout(app);
+        BookAdapter adapter = adapterWithSync(app,
+                new String[]{"e9.epub"}, new String[]{null}, row);
+
+        View listRow = adapter.getView(0, null, parent);
+        assertSyncMarkOn(listRow, SYNC_PRESENT, R.drawable.sync_mark_present);
+
+        adapter.changeCursor(new SyncBooksCursor(
+                new String[]{""}, new String[]{null}, row));
+        View rebound = adapter.getView(0, listRow, parent);
+        assertSyncMarkOn(rebound, SYNC_UNSYNCED, R.drawable.sync_mark_unsynced);
+
+        adapter.setMode(BookAdapter.MODE_GRID);
+        View tile = adapter.getView(0, rebound, parent);
+        assertSyncMarkOn(tile, SYNC_UNSYNCED, R.drawable.sync_mark_unsynced);
+    }
+
+    @Test
+    public void paginationServesDifferentSyncMarksOnEachPage() {
+        clearRemoteIndexSeen();
+        Book a = book(1, "/sdcard/1.epub", "EPUB", "One", null);
+        Book b = book(2, "/sdcard/2.epub", "EPUB", "Two", null);
+        BookAdapter adapter = adapterWithSync(app,
+                new String[]{null, "e9.epub"}, new String[]{null, null}, a, b);
+        adapter.setPagination(true, 1, 0);
+        FrameLayout parent = new FrameLayout(app);
+
+        View page0 = adapter.getView(0, null, parent);
+        assertSyncMarkOn(page0, SYNC_UNSYNCED, R.drawable.sync_mark_unsynced);
+
+        adapter.setPage(1);
+        View page1 = adapter.getView(0, null, parent);
+        assertSyncMarkOn(page1, SYNC_PRESENT, R.drawable.sync_mark_present);
+    }
+
+    @Test
+    public void syncMarkIsNotClickableInListRowsAndGridTiles() {
+        clearRemoteIndexSeen();
+        BookAdapter adapter = adapterWithSync(app,
+                new String[]{null}, new String[]{null},
+                book("/sdcard/a.epub", "EPUB", "Alpha", null));
+        FrameLayout parent = new FrameLayout(app);
+
+        View listRow = adapter.getView(0, null, parent);
+        ImageView syncList = listRow.findViewById(R.id.book_sync);
+        assertNotNull(syncList);
+        assertFalse("sync mark must not steal taps", syncList.isClickable());
+
+        adapter.setMode(BookAdapter.MODE_GRID);
+        View tile = adapter.getView(0, listRow, parent);
+        ImageView syncGrid = tile.findViewById(R.id.book_sync);
+        assertNotNull(syncGrid);
+        assertFalse("sync mark must not steal taps", syncGrid.isClickable());
     }
 }
