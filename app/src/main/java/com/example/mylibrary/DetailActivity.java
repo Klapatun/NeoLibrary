@@ -21,6 +21,7 @@ import com.example.mylibrary.util.CoverLoader;
 import com.example.mylibrary.util.EditionOpen;
 import com.example.mylibrary.util.FileLocator;
 import com.example.mylibrary.util.LocateResult;
+import com.example.mylibrary.util.SyncStatus;
 
 import java.lang.ref.WeakReference;
 import java.util.List;
@@ -166,26 +167,22 @@ public class DetailActivity extends Activity {
 
     /**
      * Server status of the edition this screen is showing (matched by format).
-     * A non-empty {@code remote_key} means the file exists on the server.
-     * A known work with no key, or a local book after an index has been applied,
-     * means the file is not on the server. Before that first successful index,
-     * a local book is not synchronized yet — the index is not matched by title.
+     * The words come from {@link SyncStatus#resolve}: a non-empty {@code remote_key}
+     * means the file exists on the server. A known work with no key, or a local
+     * book after an index has been applied, means the file is not on the server.
+     * Before that first successful index, a local book is not synchronized yet —
+     * the index is not matched by title. Text colors stay on this screen.
      */
     private void showSyncStatus(Book b) {
         TextView sync = (TextView) findViewById(R.id.detail_sync);
-        String remoteKey = remoteKeyOfShownEdition(b);
-        if (remoteKey != null && remoteKey.length() > 0) {
-            sync.setText(R.string.sync_status_present);
+        int status = SyncStatus.resolve(remoteKeyOfShownEdition(b),
+                db.remoteIdOf(b.id), catalog.hasSeenRemoteIndex());
+        sync.setText(SyncStatus.labelRes(status));
+        if (status == SyncStatus.PRESENT) {
             sync.setTextColor(0xFF1B7A3A);
-            return;
-        }
-        String remoteId = db.remoteIdOf(b.id);
-        boolean knownOnServer = remoteId != null || catalog.hasSeenRemoteIndex();
-        if (knownOnServer) {
-            sync.setText(R.string.sync_status_absent);
+        } else if (status == SyncStatus.ABSENT) {
             sync.setTextColor(0xFFE74C3C);
         } else {
-            sync.setText(R.string.sync_status_unsynced);
             sync.setTextColor(0xFF909090);
         }
     }
