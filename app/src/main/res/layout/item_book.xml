@@ -64,6 +64,21 @@
         android:textSize="12sp"
         android:maxLines="1" />
 
+    <!-- Sync mark between the format label and the kebab. 16dp, not the cover's
+         48dp, so the row stays as tall as the cover slot. -->
+    <ImageView
+        android:id="@+id/book_sync"
+        android:layout_width="16dp"
+        android:layout_height="16dp"
+        android:layout_gravity="center_vertical"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/sync_mark_plate"
+        android:scaleType="fitCenter"
+        android:padding="2dp"
+        android:clickable="false"
+        android:focusable="false"
+        android:contentDescription="@string/sync_status_unsynced" />
+
     <!-- Per-book kebab (Details / Edit metadata / Remove). List mode: at the row's
          right end, after the format label. Same 24dp footprint as the grid kebab.
          The icon lives in the stateful button background (bg_kebab_list_pressed):
