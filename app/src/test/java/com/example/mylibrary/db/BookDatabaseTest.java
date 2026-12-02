@@ -5,10 +5,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.os.Looper;
 
 import com.example.mylibrary.meta.MetaData;
 import com.example.mylibrary.model.Book;
@@ -31,6 +33,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Robolectric tests for {@link BookDatabase} (real SQLite in-process).
@@ -42,6 +45,11 @@ import java.util.Set;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 19)
 public class BookDatabaseTest {
+
+    private static final String REMOTE_ID =
+            "11111111-1111-4111-8111-111111111111";
+    private static final String OTHER_REMOTE_ID =
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
     @Rule
     public TemporaryFolder folder = new TemporaryFolder();
@@ -1719,6 +1727,215 @@ public class BookDatabaseTest {
             }
             assertEquals("e9.epub", keyEpub);
             assertEquals("e10.pdf", keyPdf);
+        } finally {
+            c.close();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // attachUploadedEdition (save-to-server step 2)
+    // ------------------------------------------------------------------
+
+    @Test
+    public void attachUploadedEditionWritesRemoteFieldsWithoutTouchingLocalTitleOrReadState()
+            throws Exception {
+        long workId = prepareLocalUploadedRow("mine.epub");
+        String path = db.getById(workId).path;
+        long lastRead = lastReadOf(workId);
+        BookDatabase.RemoteWork remote = remoteWorkWithEdition(
+                REMOTE_ID, 18L, "Server title", "EPUB", "e9.epub", Long.valueOf(12345L));
+
+        assertTrue(db.attachUploadedEdition(workId, "EPUB", remote));
+
+        SQLiteDatabase raw = db.getReadableDatabase();
+        assertEquals(1, rowCount(raw, "works"));
+        assertEquals(workId, db.getById(workId).id);
+        assertEquals(REMOTE_ID, remoteIdOf(workId));
+        assertEquals("e9.epub", remoteKeyOf(workId, "EPUB"));
+        assertEquals(path, db.getById(workId).path);
+        assertEquals("Local title", db.getById(workId).title);
+        assertEquals(lastRead, lastReadOf(workId));
+        assertEquals(1, userEditedOf(workId));
+        assertEquals("local", availabilityOf(workId, "EPUB"));
+    }
+
+    @Test
+    public void attachUploadedEditionWithEmptyKeyLeavesRemoteFieldsUnchanged() throws Exception {
+        long workId = prepareLocalUploadedRow("empty-key.epub");
+        BookDatabase.RemoteWork remote = remoteWorkWithEdition(
+                REMOTE_ID, 1L, "Server", "EPUB", null, null);
+
+        assertFalse(db.attachUploadedEdition(workId, "EPUB", remote));
+
+        assertNull(remoteIdOf(workId));
+        assertNull(remoteKeyOf(workId, "EPUB"));
+    }
+
+    @Test
+    public void attachUploadedEditionDoesNotReplaceWhenWorkHasDifferentRemoteId() throws Exception {
+        long workId = prepareLocalUploadedRow("locked-id.epub");
+        SQLiteDatabase raw = db.getWritableDatabase();
+        raw.execSQL("UPDATE works SET remote_id='" + OTHER_REMOTE_ID + "' WHERE _id=" + workId);
+        BookDatabase.RemoteWork remote = remoteWorkWithEdition(
+                REMOTE_ID, 2L, "Server", "EPUB", "e9.epub", Long.valueOf(10L));
+
+        assertFalse(db.attachUploadedEdition(workId, "EPUB", remote));
+
+        assertEquals(OTHER_REMOTE_ID, remoteIdOf(workId));
+        assertNull(remoteKeyOf(workId, "EPUB"));
+    }
+
+    @Test
+    public void attachUploadedEditionWritesKeyOnlyForTheGivenFormatWhenTwoFilesExist()
+            throws Exception {
+        long workId = prepareLocalUploadedRow("dual.epub");
+        SQLiteDatabase raw = db.getWritableDatabase();
+        raw.execSQL("INSERT INTO files (work_id, format, path, availability) VALUES ("
+                + workId + ", 'PDF', '/x/dual.pdf', 'local')");
+        BookDatabase.RemoteWork remote = remoteWorkWithEdition(
+                REMOTE_ID, 3L, "Server", "EPUB", "e9.epub", Long.valueOf(11L));
+
+        assertTrue(db.attachUploadedEdition(workId, "EPUB", remote));
+
+        assertEquals("e9.epub", remoteKeyOf(workId, "EPUB"));
+        assertNull(remoteKeyOf(workId, "PDF"));
+    }
+
+    @Test
+    public void catalogAttachUploadedEditionNotifiesOnceAndDoesNotSetRemoteIndexSeen()
+            throws Exception {
+        long workId = prepareLocalUploadedRow("notify.epub");
+        Catalog catalog = new Catalog(context, db);
+        assertFalse(catalog.hasSeenRemoteIndex());
+        BookDatabase.RemoteWork remote = remoteWorkWithEdition(
+                REMOTE_ID, 4L, "Server", "EPUB", "e9.epub", Long.valueOf(12L));
+
+        final AtomicInteger content = new AtomicInteger();
+        final AtomicInteger recent = new AtomicInteger();
+        android.database.ContentObserver contentObserver =
+                new android.database.ContentObserver(
+                        new android.os.Handler(Looper.getMainLooper())) {
+                    @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                        content.incrementAndGet();
+                    }
+                };
+        android.database.ContentObserver recentObserver =
+                new android.database.ContentObserver(
+                        new android.os.Handler(Looper.getMainLooper())) {
+                    @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                        recent.incrementAndGet();
+                    }
+                };
+        context.getContentResolver().registerContentObserver(
+                BookProvider.CONTENT_URI, false, contentObserver);
+        context.getContentResolver().registerContentObserver(
+                BookProvider.RECENT_URI, false, recentObserver);
+        try {
+            assertTrue(catalog.attachUploadedEdition(workId, "EPUB", remote));
+            shadowOf(Looper.getMainLooper()).idle();
+        } finally {
+            context.getContentResolver().unregisterContentObserver(contentObserver);
+            context.getContentResolver().unregisterContentObserver(recentObserver);
+        }
+        assertEquals("one announce for a successful attach", 1, content.get());
+        assertEquals(1, recent.get());
+        assertFalse(catalog.hasSeenRemoteIndex());
+    }
+
+    @Test
+    public void catalogAttachUploadedEditionDoesNotNotifyWhenDatabaseReturnsFalse()
+            throws Exception {
+        long workId = prepareLocalUploadedRow("no-notify.epub");
+        Catalog catalog = new Catalog(context, db);
+        BookDatabase.RemoteWork remote = remoteWorkWithEdition(
+                REMOTE_ID, 5L, "Server", "EPUB", null, null);
+
+        final AtomicInteger content = new AtomicInteger();
+        android.database.ContentObserver contentObserver =
+                new android.database.ContentObserver(
+                        new android.os.Handler(Looper.getMainLooper())) {
+                    @Override public void onChange(boolean selfChange, android.net.Uri uri) {
+                        content.incrementAndGet();
+                    }
+                };
+        context.getContentResolver().registerContentObserver(
+                BookProvider.CONTENT_URI, false, contentObserver);
+        try {
+            assertFalse(catalog.attachUploadedEdition(workId, "EPUB", remote));
+            shadowOf(Looper.getMainLooper()).idle();
+        } finally {
+            context.getContentResolver().unregisterContentObserver(contentObserver);
+        }
+        assertEquals(0, content.get());
+    }
+
+    private long prepareLocalUploadedRow(String fileName) throws Exception {
+        File file = folder.newFile(fileName);
+        TestFixtures.writeText(file, "local bytes\n");
+        Book b = book(file.getAbsolutePath(), "EPUB", "Local title", "Local author");
+        long id = db.upsertBasic(b);
+        setLastRead(id, 1730000000000L);
+        db.markUserEdited(id);
+        return id;
+    }
+
+    private static BookDatabase.RemoteWork remoteWorkWithEdition(
+            String remoteId, long revision, String title, String format,
+            String remoteKey, Long sizeBytes) {
+        ArrayList<BookDatabase.RemoteEdition> editions = new ArrayList<BookDatabase.RemoteEdition>();
+        editions.add(new BookDatabase.RemoteEdition(format, remoteKey, sizeBytes, null));
+        return new BookDatabase.RemoteWork(
+                remoteId, revision, false, title, null, null, null, null, null,
+                new ArrayList<String>(), editions);
+    }
+
+    private String remoteIdOf(long workId) {
+        SQLiteDatabase raw = db.getReadableDatabase();
+        Cursor c = raw.rawQuery("SELECT remote_id FROM works WHERE _id=?",
+                new String[]{String.valueOf(workId)});
+        try {
+            assertTrue(c.moveToFirst());
+            if (c.isNull(0)) return null;
+            return c.getString(0);
+        } finally {
+            c.close();
+        }
+    }
+
+    private String remoteKeyOf(long workId, String format) {
+        SQLiteDatabase raw = db.getReadableDatabase();
+        Cursor c = raw.rawQuery(
+                "SELECT remote_key FROM files WHERE work_id=? AND format=?",
+                new String[]{String.valueOf(workId), format});
+        try {
+            assertTrue(c.moveToFirst());
+            if (c.isNull(0)) return null;
+            return c.getString(0);
+        } finally {
+            c.close();
+        }
+    }
+
+    private int userEditedOf(long workId) {
+        SQLiteDatabase raw = db.getReadableDatabase();
+        Cursor c = raw.rawQuery("SELECT user_edited FROM works WHERE _id=?",
+                new String[]{String.valueOf(workId)});
+        try {
+            assertTrue(c.moveToFirst());
+            return c.getInt(0);
+        } finally {
+            c.close();
+        }
+    }
+
+    private String availabilityOf(long workId, String format) {
+        SQLiteDatabase raw = db.getReadableDatabase();
+        Cursor c = raw.rawQuery(
+                "SELECT availability FROM files WHERE work_id=? AND format=?",
+                new String[]{String.valueOf(workId), format});
+        try {
+            assertTrue(c.moveToFirst());
+            return c.getString(0);
         } finally {
             c.close();
         }
