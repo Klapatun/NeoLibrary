@@ -13,9 +13,11 @@ import android.widget.PopupMenu;
 import android.widget.TextView;
 
 import com.example.mylibrary.db.BookDatabase;
+import com.example.mylibrary.db.Catalog;
 import com.example.mylibrary.meta.CoverExtractor;
 import com.example.mylibrary.model.Book;
 import com.example.mylibrary.util.CoverLoader;
+import com.example.mylibrary.util.SyncStatus;
 
 /**
  * Binds the books-table cursor to rows in two view modes:
@@ -251,13 +253,47 @@ public class BookAdapter extends CursorAdapter {
         // here (and never does so for an empty data set). Guard only against null.
         if (cursor == null) return;
         Book b = BookDatabase.fromCursor(cursor);
+        int status = SyncStatus.resolve(cursorString(cursor, "remote_key"),
+                cursorString(cursor, "remote_id"), hasSeenRemoteIndex(context));
         if (mode == MODE_GRID) {
             bindGrid(view, b);
         } else {
             bindList(view, b);
         }
+        bindSync(view, status);
         bindKebab(view, b);
         bindRowClick(view, b);
+    }
+
+    /** List-cursor column, or null when the column is absent or SQL NULL.
+     *  {@code getColumnIndex} (not OrThrow) so a cursor without these columns
+     *  still binds as unsynced. */
+    private static String cursorString(Cursor cursor, String column) {
+        int index = cursor.getColumnIndex(column);
+        if (index < 0) return null;
+        return cursor.getString(index);
+    }
+
+    private static boolean hasSeenRemoteIndex(Context context) {
+        return context.getSharedPreferences(Catalog.PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(Catalog.PREF_REMOTE_INDEX_SEEN, false);
+    }
+
+    /** Same mark for the list row and the tile. No click listener: the row
+     *  click and the kebab stay the only taps. */
+    private void bindSync(View v, int status) {
+        ImageView sync = (ImageView) v.findViewById(R.id.book_sync);
+        sync.setImageResource(SyncStatus.markRes(status));
+        sync.setContentDescription(v.getContext().getString(SyncStatus.labelRes(status)));
+        sync.setVisibility(View.VISIBLE);
+        sync.setColorFilter(null);
+        // The white plate is only the backing of the unsynced square. The filled
+        // green and red discs must not sit on that square.
+        if (status == SyncStatus.PRESENT || status == SyncStatus.ABSENT) {
+            sync.setBackground(null);
+        } else {
+            sync.setBackgroundResource(R.drawable.sync_mark_plate);
+        }
     }
 
     /**

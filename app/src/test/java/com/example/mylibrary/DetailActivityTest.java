@@ -119,8 +119,10 @@ public class DetailActivityTest {
                 ((TextView) a.findViewById(R.id.detail_author)).getText().toString());
         assertEquals(bookFile.getAbsolutePath(),
                 ((TextView) a.findViewById(R.id.detail_file)).getText().toString());
+        TextView sync = (TextView) a.findViewById(R.id.detail_sync);
         assertEquals("\u043d\u0435 \u0441\u0438\u043d\u0445\u0440\u043e\u043d\u0438\u0437\u0438\u0440\u043e\u0432\u0430\u043d",
-                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+                sync.getText().toString());
+        assertEquals(0xFF909090, sync.getCurrentTextColor());
 
         // TXT cannot carry a cover: badge visible with the initial, cover gone.
         TextView initial = a.findViewById(R.id.detail_initial);
@@ -576,8 +578,10 @@ public class DetailActivityTest {
 
         DetailActivity a = launch(bookId);
 
+        TextView sync = (TextView) a.findViewById(R.id.detail_sync);
         assertEquals("\u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",
-                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+                sync.getText().toString());
+        assertEquals(0xFFE74C3C, sync.getCurrentTextColor());
     }
 
     @Test
@@ -586,8 +590,10 @@ public class DetailActivityTest {
 
         DetailActivity a = launch(id);
 
+        TextView sync = (TextView) a.findViewById(R.id.detail_sync);
         assertEquals("\u043e\u0442\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",
-                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+                sync.getText().toString());
+        assertEquals(0xFFE74C3C, sync.getCurrentTextColor());
     }
 
     @Test
@@ -596,8 +602,10 @@ public class DetailActivityTest {
 
         DetailActivity a = launch(id);
 
+        TextView sync = (TextView) a.findViewById(R.id.detail_sync);
         assertEquals("\u0441\u0443\u0449\u0435\u0441\u0442\u0432\u0443\u0435\u0442",
-                ((TextView) a.findViewById(R.id.detail_sync)).getText().toString());
+                sync.getText().toString());
+        assertEquals(0xFF1B7A3A, sync.getCurrentTextColor());
     }
 
     private long receiveEdition(String remoteKey) {

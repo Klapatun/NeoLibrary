@@ -1647,6 +1647,84 @@ public class BookDatabaseTest {
     }
 
     @Test
+    public void listCursorExposesNullRemoteKeyAndRemoteIdForALocalFile() {
+        db.upsertBasic(book("/x/local.epub", "EPUB", "Local", null));
+        Cursor c = db.cursorAll(null, null);
+        try {
+            assertEquals(1, c.getCount());
+            assertTrue(c.moveToFirst());
+            int keyCol = c.getColumnIndex("remote_key");
+            int idCol = c.getColumnIndex("remote_id");
+            assertTrue("list cursor must expose remote_key", keyCol >= 0);
+            assertTrue("list cursor must expose remote_id", idCol >= 0);
+            assertTrue(c.isNull(keyCol));
+            assertTrue(c.isNull(idCol));
+        } finally {
+            c.close();
+        }
+    }
+
+    @Test
+    public void listCursorCarriesRemoteKeyAndRemoteIdAfterIndexApply() {
+        ArrayList<BookDatabase.RemoteEdition> editions =
+                new ArrayList<BookDatabase.RemoteEdition>();
+        editions.add(new BookDatabase.RemoteEdition("EPUB", "e9.epub", null, null));
+        ArrayList<BookDatabase.RemoteWork> works = new ArrayList<BookDatabase.RemoteWork>();
+        works.add(new BookDatabase.RemoteWork(
+                "11111111-1111-4111-8111-111111111111", 1L, false,
+                "Remote", null, null, null, null, null,
+                new ArrayList<String>(), editions));
+        new Catalog(context, db).applyRemoteIndex(works);
+        Cursor c = db.cursorAll(null, null);
+        try {
+            assertTrue(c.moveToFirst());
+            int keyCol = c.getColumnIndex("remote_key");
+            int idCol = c.getColumnIndex("remote_id");
+            assertTrue(keyCol >= 0);
+            assertTrue(idCol >= 0);
+            assertEquals("e9.epub", c.getString(keyCol));
+            assertEquals("11111111-1111-4111-8111-111111111111", c.getString(idCol));
+        } finally {
+            c.close();
+        }
+    }
+
+    @Test
+    public void twoFilesOnOneWorkExposeDistinctRemoteKeysInTheListCursor() {
+        long workId = db.upsertBasic(book("/x/dual.epub", "EPUB", "Dual", null));
+        SQLiteDatabase raw = db.getWritableDatabase();
+        raw.execSQL("INSERT INTO files (work_id, format, path, availability) VALUES ("
+                + workId + ", 'PDF', '/x/dual.pdf', 'local')");
+        raw.execSQL("UPDATE works SET remote_id='11111111-1111-4111-8111-111111111111' "
+                + "WHERE _id=" + workId);
+        raw.execSQL("UPDATE files SET remote_key='e9.epub' WHERE work_id=" + workId
+                + " AND format='EPUB'");
+        raw.execSQL("UPDATE files SET remote_key='e10.pdf' WHERE work_id=" + workId
+                + " AND format='PDF'");
+        Cursor c = db.cursorAll(null, null);
+        try {
+            assertEquals(2, c.getCount());
+            String keyEpub = null;
+            String keyPdf = null;
+            while (c.moveToNext()) {
+                int keyCol = c.getColumnIndex("remote_key");
+                assertTrue(keyCol >= 0);
+                String fmt = c.getString(c.getColumnIndexOrThrow("format"));
+                String key = c.getString(keyCol);
+                if ("EPUB".equals(fmt)) {
+                    keyEpub = key;
+                } else if ("PDF".equals(fmt)) {
+                    keyPdf = key;
+                }
+            }
+            assertEquals("e9.epub", keyEpub);
+            assertEquals("e10.pdf", keyPdf);
+        } finally {
+            c.close();
+        }
+    }
+
+    @Test
     public void duplicatePathIsRejected() {
         long workId = db.upsertBasic(book("/x/dup.epub", "EPUB", "One", null));
         long otherWork = db.upsertBasic(book("/x/other.epub", "EPUB", "Two", null));

@@ -84,6 +84,23 @@
                 android:src="@drawable/ic_kebab"
                 android:contentDescription="@string/more_options" />
         </FrameLayout>
+
+        <!-- Sync mark: bottom-end of the cover. The kebab stays top-end and the
+             format badge stays bottom-start. The plate is only the unsynced
+             square; bindSync clears it for the green and red discs. -->
+        <ImageView
+            android:id="@+id/book_sync"
+            android:layout_width="24dp"
+            android:layout_height="24dp"
+            android:layout_gravity="bottom|end"
+            android:layout_marginEnd="8dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/sync_mark_plate"
+            android:scaleType="fitCenter"
+            android:padding="2dp"
+            android:clickable="false"
+            android:focusable="false"
+            android:contentDescription="@string/sync_status_unsynced" />
     </FrameLayout>
 
     <TextView
