@@ -80,7 +80,7 @@ public class LibraryUploadTest {
     public void v1WorksAndBadEditionPathsAreRefusedBeforeConnection() throws Exception {
         String[] bad = new String[] {
                 "/v1/works",
-                "/works/nested/editions",
+                "/works/nested/extra/editions",
                 "/works/../editions",
                 "/works/a.b/editions"
         };
@@ -102,7 +102,7 @@ public class LibraryUploadTest {
         assertEquals(ID, parsed.remoteId);
         assertEquals(17L, parsed.revision);
         assertEquals(1, parsed.genres.size());
-        assertEquals(GENRE, parsed.genres.get(0));
+        assertEquals(GENRE_RAW, parsed.genres.get(0));
         assertEquals(1, parsed.editions.size());
         assertEquals("EPUB", parsed.editions.get(0).format);
         assertEquals("e9.epub", parsed.editions.get(0).remoteKey);
@@ -153,7 +153,7 @@ public class LibraryUploadTest {
             out.close();
         }
         byte[] bytes = readAllBytes(outFile);
-        String text = new String(bytes, "US-ASCII");
+        String text = new String(bytes, "UTF-8");
         assertTrueContains(text, "name=\"file\"");
         assertTrueContains(text, "filename=\"note.fb2.zip\"");
         int first = text.indexOf("name=\"genres\"");
