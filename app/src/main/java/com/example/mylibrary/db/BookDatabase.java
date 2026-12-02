@@ -1128,6 +1128,87 @@ public class BookDatabase extends SQLiteOpenHelper {
     }
 
     /**
+     * Writes a confirmed upload onto the existing work and the one file of
+     * {@code format}. One transaction. Does not insert a row, does not notify,
+     * and does not touch {@code library_prefs}. {@code deleted}, text, genres,
+     * {@code user_edited}, {@code last_read}, {@code path}, and
+     * {@code availability} stay as they are. Returns false, and rolls the
+     * transaction back, when there is nothing to write.
+     */
+    public boolean attachUploadedEdition(long workId, String format, RemoteWork work) {
+        if (work == null || work.deleted) return false;
+        if (work.remoteId == null || work.remoteId.length() == 0) return false;
+        if (format == null || format.length() == 0) return false;
+        RemoteEdition edition = editionWithKey(work, format);
+        if (edition == null) return false;
+        synchronized (WRITE_LOCK) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                String localId = null;
+                boolean workExists = false;
+                Cursor workRow = db.rawQuery(
+                        "SELECT remote_id FROM works WHERE _id=?",
+                        new String[]{String.valueOf(workId)});
+                try {
+                    if (workRow.moveToFirst()) {
+                        workExists = true;
+                        if (!workRow.isNull(0)) localId = workRow.getString(0);
+                    }
+                } finally {
+                    workRow.close();
+                }
+                if (!workExists) return false;
+                boolean localSet = localId != null && localId.length() > 0;
+                if (localSet && !localId.equals(work.remoteId)) return false;
+                Cursor fileRow = db.rawQuery(
+                        "SELECT _id FROM files WHERE work_id=? AND format=?",
+                        new String[]{String.valueOf(workId), format});
+                boolean fileExists;
+                try {
+                    fileExists = fileRow.moveToFirst();
+                } finally {
+                    fileRow.close();
+                }
+                if (!fileExists) return false;
+
+                ContentValues wv = new ContentValues();
+                wv.put("revision", work.revision);
+                if (!localSet) wv.put("remote_id", work.remoteId);
+                db.update("works", wv, "_id=?", new String[]{String.valueOf(workId)});
+
+                ContentValues fv = new ContentValues();
+                fv.put("remote_key", edition.remoteKey);
+                if (edition.sizeBytes != null) {
+                    fv.put("size_bytes", edition.sizeBytes.longValue());
+                }
+                if (edition.contentHash != null) {
+                    fv.put("content_hash", edition.contentHash);
+                }
+                db.update("files", fv, "work_id=? AND format=?",
+                        new String[]{String.valueOf(workId), format});
+                db.setTransactionSuccessful();
+                return true;
+            } finally {
+                db.endTransaction();
+            }
+        }
+    }
+
+    /** First edition of {@code format} whose {@code remote_key} is non-empty. */
+    private static RemoteEdition editionWithKey(RemoteWork work, String format) {
+        if (work.editions == null) return null;
+        for (int i = 0; i < work.editions.size(); i++) {
+            RemoteEdition edition = work.editions.get(i);
+            if (edition == null || edition.format == null) continue;
+            if (!format.equals(edition.format)) continue;
+            if (edition.remoteKey == null || edition.remoteKey.length() == 0) continue;
+            return edition;
+        }
+        return null;
+    }
+
+    /**
      * Applies a parsed index in one transaction. A work is matched only by
      * {@code remote_id}. An edition is matched only by {@code (work_id, format)}.
      * Nothing here deletes a file on disk or a local book whose {@code remote_id}

@@ -131,6 +131,19 @@ public final class Catalog {
         BookProvider.notifyChangeAll(context);
     }
 
+    /**
+     * Writes the server id, revision, and this format's key onto the existing
+     * row. One announce when that write commits. Does not insert a work, does
+     * not set {@code remote_index_seen}, and does not call
+     * {@link #applyRemoteIndex}.
+     */
+    public boolean attachUploadedEdition(long workId, String format,
+            BookDatabase.RemoteWork work) {
+        if (!db.attachUploadedEdition(workId, format, work)) return false;
+        BookProvider.notifyChangeAll(context);
+        return true;
+    }
+
     /** True after a successful {@link #applyRemoteIndex} of a real payload,
      *  including an empty one. A dropped or non-2xx receive does not call that
      *  method, so it stays false. */
