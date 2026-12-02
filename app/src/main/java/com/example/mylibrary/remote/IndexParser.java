@@ -12,7 +12,8 @@ import java.util.List;
 /**
  * Parses the library server's index and file-link JSON. No socket: the caller
  * already has the body. A malformed body throws, and the caller must not touch
- * the catalog.
+ * the catalog. One work object is {@link #parseWork}, the same rule as an
+ * element of {@code works}.
  */
 public final class IndexParser {
 
@@ -30,6 +31,15 @@ public final class IndexParser {
             out.add(parseWork(works.getJSONObject(i)));
         }
         return out;
+    }
+
+    /**
+     * One work object, the same required fields as an element of {@code works}
+     * in {@link #parseIndex}. Missing object or a missing required field throws.
+     */
+    public static BookDatabase.RemoteWork parseWork(String body) throws JSONException {
+        if (body == null) throw new JSONException("empty work");
+        return parseWork(new JSONObject(body));
     }
 
     /** The temporary file URL from {@code GET /files/<remote_key>}. Not logged. */

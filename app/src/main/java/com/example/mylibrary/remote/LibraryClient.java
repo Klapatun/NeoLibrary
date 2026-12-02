@@ -13,10 +13,12 @@ import org.json.JSONException;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.MalformedURLException;
@@ -30,11 +32,14 @@ import java.util.Locale;
  * with token {@code dev-library-token}. Release leaves both empty and this
  * class does not open a socket.
  *
- * <p>Library API calls are {@code GET /index} and {@code GET /files/<remote_key>}.
+ * <p>Library API calls are {@code GET /index}, {@code GET /files/<remote_key>},
+ * {@code POST /works}, and {@code POST /works/<remote_id>/editions}.
  * Each sends {@code Authorization: Bearer <token>}. Redirects are off. Loopback
  * ({@code 127.0.0.1}, {@code localhost}) is refused for those calls. A debug
  * build also refuses any library API endpoint other than
- * {@code http://10.0.2.2:8080}.</p>
+ * {@code http://10.0.2.2:8080}. The upload body is {@code multipart/form-data}
+ * with a {@code file} part. A 2xx body is one work object. A non-2xx or a drop
+ * does not write the catalog. There is no {@code /v1} prefix.</p>
  *
  * <p>The file response is a temporary URL, not the bytes. The byte GET does not
  * send the library token. In a debug build a loopback host in that URL is
@@ -51,6 +56,8 @@ public final class LibraryClient {
     private static final int DEBUG_PORT = 8080;
     private static final int CONNECT_TIMEOUT_MS = 15000;
     private static final int READ_TIMEOUT_MS = 30000;
+    /** Read timeout for {@code POST /works} and {@code POST …/editions} only. */
+    private static final int UPLOAD_READ_TIMEOUT_MS = 120000;
 
     /** No check yet in this process. */
     public static final int STATUS_IDLE = 0;
@@ -88,6 +95,17 @@ public final class LibraryClient {
     }
 
     static volatile IndexBodySource indexBodySource;
+
+    /**
+     * Test seam for a book upload. When set, {@link #upload} does not open a
+     * socket. {@code code} and {@code body} are the same shape as an index fetch.
+     */
+    public interface UploadSource {
+        IndexFetch upload(String path, File file, String fileName, String[][] textParts)
+                throws IOException;
+    }
+
+    static volatile UploadSource uploadSource;
 
     private static final Object SYNC = new Object();
     private static boolean syncRunning;
@@ -211,6 +229,46 @@ public final class LibraryClient {
             }
         }, "library-sync").start();
         return true;
+    }
+
+    /**
+     * Writes one {@code multipart/form-data} body: the {@code file} part, then
+     * each name/value row in {@code textParts}. The file is streamed. A null or
+     * empty {@code textParts} writes only the file. Text values are UTF-8.
+     */
+    static void writeMultipart(OutputStream out, String boundary, String fileName,
+            File file, String[][] textParts) throws IOException {
+        out.write(fileHeaderBytes(boundary, fileName));
+        writeFile(out, file);
+        out.write(tailBytes(boundary, textParts));
+    }
+
+    /**
+     * {@code POST} of one book file. A seam answers without a socket. Without a
+     * seam, Robolectric and an unconfigured build throw before
+     * {@code openConnection}. A 2xx body is one work object. A non-2xx returns
+     * null and does not touch the catalog. Broken JSON on a 2xx throws
+     * {@link JSONException}.
+     */
+    static BookDatabase.RemoteWork upload(String path, File file, String fileName,
+            String[][] textParts) throws IOException, JSONException {
+        IndexFetch fetched;
+        if (uploadSource != null) {
+            fetched = uploadSource.upload(path, file, fileName, textParts);
+            if (fetched == null) throw new IOException("empty upload");
+        } else if (runningUnderRobolectric() || !configured()) {
+            throw new IOException(runningUnderRobolectric()
+                    ? "unit test must not open a socket"
+                    : "library server is not configured");
+        } else {
+            fetched = postUpload(path, file, fileName, textParts);
+        }
+        if (fetched.code < 200 || fetched.code >= 300) {
+            Log.w(TAG, "POST " + path + " -> " + fetched.code);
+            return null;
+        }
+        Log.i(TAG, "POST " + path + " -> " + fetched.code);
+        return IndexParser.parseWork(fetched.body);
     }
 
     /**
@@ -427,6 +485,87 @@ public final class LibraryClient {
         }
     }
 
+    /**
+     * Blocking {@code POST}. The boundary is ASCII plus a timestamp and is not
+     * checked against the file bytes. The file is streamed in 8192-byte chunks.
+     * Read timeout is {@link #UPLOAD_READ_TIMEOUT_MS}; connect timeout stays
+     * {@link #CONNECT_TIMEOUT_MS}.
+     */
+    private static IndexFetch postUpload(String path, File file, String fileName,
+            String[][] textParts) throws IOException {
+        URL url = endpoint(path);
+        String boundary = "----NeoLibrary" + System.currentTimeMillis();
+        byte[] head = fileHeaderBytes(boundary, fileName);
+        byte[] tail = tailBytes(boundary, textParts);
+        long length = (long) head.length + file.length() + (long) tail.length;
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+        try {
+            conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
+            conn.setReadTimeout(UPLOAD_READ_TIMEOUT_MS);
+            conn.setInstanceFollowRedirects(false);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Authorization", "Bearer " + BuildConfig.API_TOKEN);
+            conn.setRequestProperty("Content-Type",
+                    "multipart/form-data; boundary=" + boundary);
+            conn.setFixedLengthStreamingMode(length);
+            OutputStream out = conn.getOutputStream();
+            try {
+                writeMultipart(out, boundary, fileName, file, textParts);
+            } finally {
+                out.close();
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 200 && code < 300
+                    ? conn.getInputStream() : conn.getErrorStream();
+            return new IndexFetch(code, readString(in));
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static byte[] fileHeaderBytes(String boundary, String fileName) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("--").append(boundary).append("\r\n");
+        sb.append("Content-Disposition: form-data; name=\"file\"; filename=\"");
+        sb.append(fileName).append("\"\r\n");
+        sb.append("Content-Type: application/octet-stream\r\n\r\n");
+        return sb.toString().getBytes("UTF-8");
+    }
+
+    private static byte[] tailBytes(String boundary, String[][] textParts) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        sb.append("\r\n");
+        if (textParts != null) {
+            for (int i = 0; i < textParts.length; i++) {
+                String[] part = textParts[i];
+                if (part == null || part.length < 2 || part[0] == null) continue;
+                sb.append("--").append(boundary).append("\r\n");
+                sb.append("Content-Disposition: form-data; name=\"");
+                sb.append(part[0]).append("\"\r\n");
+                sb.append("Content-Type: text/plain; charset=UTF-8\r\n\r\n");
+                if (part[1] != null) sb.append(part[1]);
+                sb.append("\r\n");
+            }
+        }
+        sb.append("--").append(boundary).append("--\r\n");
+        return sb.toString().getBytes("UTF-8");
+    }
+
+    /** Streams {@code file} in 8192-byte chunks. Does not buffer the whole file. */
+    private static void writeFile(OutputStream out, File file) throws IOException {
+        FileInputStream in = new FileInputStream(file);
+        try {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                out.write(buf, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+    }
+
     /** One library API connection. {@code url} is the BuildConfig base plus an allowed path. */
     private static HttpURLConnection open(URL url) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -453,7 +592,7 @@ public final class LibraryClient {
             throw new IOException("library server is not configured");
         }
         if (!allowedApiPath(path)) {
-            throw new IOException("library path is not an index or file path");
+            throw new IOException("library path is not allowed");
         }
         String base = BuildConfig.API_BASE_URL;
         while (base.endsWith("/")) {
@@ -493,7 +632,30 @@ public final class LibraryClient {
         if (path.startsWith("/files/")) {
             return isSafeRemoteKey(path.substring("/files/".length()));
         }
-        return false;
+        if ("/works".equals(path)) return true;
+        return allowedEditionPath(path);
+    }
+
+    /**
+     * {@code /works/<segment>/editions}. The segment is 1..80 characters from
+     * {@code [A-Za-z0-9_-]}. A slash, {@code ..}, or a dot is not a segment.
+     */
+    private static boolean allowedEditionPath(String path) {
+        String prefix = "/works/";
+        String suffix = "/editions";
+        if (!path.startsWith(prefix) || !path.endsWith(suffix)) return false;
+        if (path.length() <= prefix.length() + suffix.length()) return false;
+        String segment = path.substring(prefix.length(), path.length() - suffix.length());
+        if (segment.length() == 0 || segment.length() > 80) return false;
+        for (int i = 0; i < segment.length(); i++) {
+            char c = segment.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     private static boolean allowedSinceQuery(String query) {
