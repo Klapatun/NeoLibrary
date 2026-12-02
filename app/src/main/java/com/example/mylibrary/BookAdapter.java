@@ -31,7 +31,7 @@ import com.example.mylibrary.util.SyncStatus;
  * Both rows carry the same per-book kebab button ({@code book_more}): in the list it
  * sits at the row's right end after the format label, in the tile at the top-right
  * corner of the cover. Tapping it opens the {@code book_menu} popup (Details / Edit
- * metadata / Remove); the adapter only shows the menu — the picks are dispatched to
+ * metadata / Save to server / Remove); the adapter only shows the menu — the picks are dispatched to
  * the {@link BookMenuActions} supplied by the screen (currently {@code MainActivity}),
  * which owns the navigation and the delete confirmation.
  *
@@ -65,6 +65,9 @@ public class BookAdapter extends CursorAdapter {
 
         /** "Edit metadata": open the metadata editor for the book. */
         void onEditMetadata(Book book);
+
+        /** "Save to server": send this row's file. The adapter does not open the network. */
+        void onSaveToServer(Book book);
 
         /** "Remove": remove the book from the library (the file itself stays). */
         void onRemove(Book book);
@@ -338,7 +341,7 @@ public class BookAdapter extends CursorAdapter {
     }
 
     /**
-     * Shows the per-book overflow menu (Details / Edit metadata / Remove) anchored to
+     * Shows the per-book overflow menu (Details / Edit metadata / Save to server / Remove) anchored to
      * the kebab button — exactly the same popup for the list row and the grid tile.
      * Package-private and returns the menu so unit tests can pick items without
      * driving the popup window.
@@ -356,6 +359,8 @@ public class BookAdapter extends CursorAdapter {
                         menuActions.onDetails(b);
                     } else if (id == R.id.book_menu_edit) {
                         menuActions.onEditMetadata(b);
+                    } else if (id == R.id.book_menu_save) {
+                        menuActions.onSaveToServer(b);
                     } else if (id == R.id.book_menu_remove) {
                         menuActions.onRemove(b);
                     }

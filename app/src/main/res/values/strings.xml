@@ -32,7 +32,10 @@
     <string name="delete">Remove from library</string>
     <string name="more_options">More options</string>
     <string name="book_menu_details">Details</string>
+    <string name="book_menu_save">Save to server</string>
     <string name="book_menu_remove">Remove</string>
+    <string name="book_already_on_server">Already on the server</string>
+    <string name="book_save_failed">Could not save the book on the server</string>
     <string name="delete_confirm">Remove this book from the library?</string>
     <string name="remove_file_note">The file itself will not be deleted.</string>
     <string name="delete_yes">Remove</string>

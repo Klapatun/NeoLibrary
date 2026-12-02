@@ -36,6 +36,7 @@ import com.example.mylibrary.db.Catalog;
 import com.example.mylibrary.meta.MetaEnricher;
 import com.example.mylibrary.model.Book;
 import com.example.mylibrary.scan.Formats;
+import com.example.mylibrary.remote.BookUpload;
 import com.example.mylibrary.remote.LibraryClient;
 import com.example.mylibrary.util.EditionOpen;
 
@@ -59,7 +60,8 @@ import java.util.List;
  * import) shows up without manual reloads or blocking the interface.</p>
  */
 public class MainActivity extends Activity
-        implements LoaderManager.LoaderCallbacks<Cursor>, BookAdapter.BookMenuActions {
+        implements LoaderManager.LoaderCallbacks<Cursor>, BookAdapter.BookMenuActions,
+        BookUpload.Listener {
 
     private static final int REQ_IMPORT = 100;
     private static final int LOADER_BOOKS = 1;
@@ -246,8 +248,8 @@ public class MainActivity extends Activity
         // away and attaches it to the one coming forward (guarded by
         // getAdapter() == null so the move happens only on the first toggle each way).
         // "this" as BookMenuActions: the per-book kebab (Details / Edit metadata /
-        // Remove) dispatches its picks here — the navigation and the delete
-        // confirmation live on the screen, not in the row binding.
+        // Save to server / Remove) dispatches its picks here — the navigation and
+        // the delete confirmation live on the screen, not in the row binding.
         //
         // The adapter's OWN default mode is MODE_LIST, which does not match the
         // screen's default (grid): on a grid launch setViewMode below takes its
@@ -875,6 +877,22 @@ public class MainActivity extends Activity
     @Override
     public void onRemove(Book book) {
         confirmRemove(book);
+    }
+
+    @Override
+    public void onSaveToServer(Book book) {
+        BookUpload.start(catalog, db, book, this);
+    }
+
+    @Override
+    public void onResult(int outcome) {
+        if (outcome == BookUpload.FAILED) {
+            Toast.makeText(this, R.string.book_save_failed, Toast.LENGTH_LONG).show();
+        } else if (outcome == BookUpload.ALREADY) {
+            Toast.makeText(this, R.string.book_already_on_server, Toast.LENGTH_LONG).show();
+        } else if (outcome == BookUpload.MISSING) {
+            Toast.makeText(this, R.string.file_not_found, Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override
