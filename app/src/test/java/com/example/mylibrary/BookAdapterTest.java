@@ -287,10 +287,12 @@ public class BookAdapterTest {
     private static final class RecordingActions implements BookAdapter.BookMenuActions {
         Book details;
         Book edited;
+        Book saved;
         Book removed;
         Book tapped;
         @Override public void onDetails(Book book) { details = book; }
         @Override public void onEditMetadata(Book book) { edited = book; }
+        @Override public void onSaveToServer(Book book) { saved = book; }
         @Override public void onRemove(Book book) { removed = book; }
         @Override public void onBookTapped(Book book) { tapped = book; }
     }
@@ -566,6 +568,8 @@ public class BookAdapterTest {
                 menu.getMenu().findItem(R.id.book_menu_details).getTitle().toString());
         assertEquals("Edit metadata",
                 menu.getMenu().findItem(R.id.book_menu_edit).getTitle().toString());
+        assertEquals("Save to server",
+                menu.getMenu().findItem(R.id.book_menu_save).getTitle().toString());
         assertEquals("Remove",
                 menu.getMenu().findItem(R.id.book_menu_remove).getTitle().toString());
 
@@ -573,10 +577,12 @@ public class BookAdapterTest {
         // Menu.performIdentifierAction, the same path a popup item tap goes through.
         menu.getMenu().performIdentifierAction(R.id.book_menu_details, 0);
         menu.getMenu().performIdentifierAction(R.id.book_menu_edit, 0);
+        menu.getMenu().performIdentifierAction(R.id.book_menu_save, 0);
         menu.getMenu().performIdentifierAction(R.id.book_menu_remove, 0);
 
         assertEquals(b, rec.details);
         assertEquals(b, rec.edited);
+        assertEquals(b, rec.saved);
         assertEquals(b, rec.removed);
     }
 
